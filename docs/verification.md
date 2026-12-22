@@ -30,6 +30,18 @@
 
 另外在隔离的 **Microsoft Edge 159.0.4402.72 + Tampermonkey 5.5.1** 环境中对最终压缩包 `changjiang-tampermonkey.zip`（v1.3.0）执行了真实端到端验证：开启「允许用户脚本」后通过「实用工具 → 导入」直接导入（无需解压），在模拟课程中验证了跨整页视频连播、倍速保持、同源内嵌练习预填及刷新后 `GM_getValue`/`GM_setValue` 记忆命中，页面运行时错误为 0。
 
+### iOS Safari 专用版回归（`tests/ios-safari.test.cjs`）
+
+针对 `changjiang-ios-safari.user.js`（v1.3.0），在模拟 iPhone 触屏视口（`390×844`、`hasTouch: true`、iOS Safari UA）下执行 **5 项回归测试，全部通过（0 失败）**：
+
+- 元数据同时声明 GM3/GM4 权限，不含 `window.onurlchange`、Cookie 读取或可见性伪造。
+- 仅提供异步 `GM.getValue`/`GM.setValue`/`GM.xmlHttpRequest` 的环境（模拟免费开源 `Userscripts` Safari 扩展）：手机窄屏默认收起为右下角悬浮胶囊、全部输入控件字号 ≥ `16px` 防 iOS 自动放大、重载后正确恢复 Gemini 配置并自动提交。
+- iOS 视频页默认开启静音、自动补齐 `playsinline`/`webkit-playsinline` 并通过 H5 移动端 `ul[data-type="speed"]` 保持 2 倍速。
+- 无 `window.onurlchange` 且 SPA 重建 `document.body` 时自动重新挂载面板，并跳过「暂无题目」空自测页续做下一节。
+- 无 GM 存储时自动降级 `localStorage` 保存偏好与本课记忆。
+
+> 注：以上测试在桌面浏览器移动仿真环境下完成，真机 iPhone/iPad Safari 实际效果（含锁屏暂停与扩展弹窗权限）需在真机上实测确认。
+
 ## 离线用量样本
 
 样本包含十道自编客观题，其中两组题目重复，选项顺序不同。脚本先排除重复题，再将剩余八题合并为一份纯文本。使用本地 `tiktoken 0.14.0` 统计的字符数、UTF-8 字节数及 BPE token 数如下：

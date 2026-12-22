@@ -1,11 +1,13 @@
 # 江畔 · 长江雨课堂网页版（v1.3.0）
 
-适用于 Windows 上的 Microsoft Edge 和篡改猴（Tampermonkey）。课程连播、练习文字提取、去重、本地记忆与预填都在本机执行；配置 **DeepSeek / Gemini（或任意 OpenAI 兼容）API** 后，支持练习/自测页一键 AI 连续自主答题、自动展开折叠章节、跳过「暂无题目」空小节、自动提交与答错换项重试。刷视频本身不消耗任何模型额度。
+适用于 **Windows（Microsoft Edge + 篡改猴）** 与 **iOS / iPadOS（Safari + Stay / Userscripts / Tampermonkey）**。课程连播、练习文字提取、去重、本地记忆与预填都在本机执行；配置 **DeepSeek / Gemini（或任意 OpenAI 兼容）API** 后，支持练习/自测页一键 AI 连续自主答题、自动展开折叠章节、跳过「暂无题目」空小节、自动提交与答错换项重试。刷视频本身不消耗任何模型额度。
 
-- **详细用户手册**：[docs/USER_MANUAL.md](./docs/USER_MANUAL.md)（包含安装教程、适配路径表、DeepSeek/Gemini 配置、后台挂机与常见问题）
+- **桌面 Edge 详细用户手册**：[docs/USER_MANUAL.md](./docs/USER_MANUAL.md)
+- **iOS / iPadOS Safari 使用手册**：[docs/IOS_SAFARI_MANUAL.md](./docs/IOS_SAFARI_MANUAL.md)（独立适配版：[changjiang-ios-safari.user.js](./changjiang-ios-safari.user.js)）
 - **适配依据、测试与用量对比**：[docs/verification.md](./docs/verification.md)
-- **油猴直接导入包**：[changjiang-tampermonkey.zip](./changjiang-tampermonkey.zip)（无需解压，直接导入篡改猴）
-- **完整分发包**：[jiangpan-changjiang-v1.3.0-release.zip](./jiangpan-changjiang-v1.3.0-release.zip)（含脚本、油猴导入包与完整中文用户手册）
+- **桌面油猴直接导入包**：[changjiang-tampermonkey.zip](./changjiang-tampermonkey.zip)（无需解压，直接导入 Edge 篡改猴）
+- **iOS Safari 分发包**：[jiangpan-ios-safari-v1.3.0.zip](./jiangpan-ios-safari-v1.3.0.zip)（含 iOS 脚本与 Safari 安装手册）
+- **桌面完整分发包**：[jiangpan-changjiang-v1.3.0-release.zip](./jiangpan-changjiang-v1.3.0-release.zip)（含脚本、油猴导入包与完整中文用户手册）
 
 > **隐私声明**：本仓库及所有压缩包均**不含任何个人 API Key、账号凭据或 Cookie**。你在面板中填写的 API Key 仅保存在本机浏览器油猴存储中。
 
@@ -13,16 +15,20 @@
 
 ```text
 .
-├── changjiang.user.js                      # 主油猴脚本（v1.3.0）
-├── changjiang-tampermonkey.zip             # 篡改猴直接导入包（仅含 changjiang.user.js）
-├── jiangpan-changjiang-v1.3.0-release.zip  # 完整发布包（脚本 + 导入包 + 用户手册）
+├── changjiang.user.js                      # 桌面 Edge 主油猴脚本（v1.3.0）
+├── changjiang-ios-safari.user.js           # iOS / iPadOS Safari 专用版（v1.3.0）
+├── changjiang-tampermonkey.zip             # 桌面篡改猴直接导入包（仅含 changjiang.user.js）
+├── jiangpan-changjiang-v1.3.0-release.zip  # 桌面完整发布包（脚本 + 导入包 + 用户手册）
+├── jiangpan-ios-safari-v1.3.0.zip          # iOS Safari 发布包（iOS 脚本 + Safari 手册）
 ├── README.md                               # 项目概览与快速开始
 ├── docs/
-│   ├── USER_MANUAL.md                      # 详细用户手册与适配路径说明
+│   ├── USER_MANUAL.md                      # 桌面 Edge 详细用户手册与适配路径说明
+│   ├── IOS_SAFARI_MANUAL.md                # iOS / iPadOS Safari 安装与使用手册
 │   ├── verification.md                     # 公开前端适配依据、回归测试与 token 对比
 │   └── superpowers/specs/                  # 初始设计规格文档
 └── tests/
-    ├── browser.test.cjs                    # Microsoft Edge 自动化回归测试（37 项）
+    ├── browser.test.cjs                    # 桌面 Edge 自动化回归测试（37 项）
+    ├── ios-safari.test.cjs                 # iOS Safari 移动端与 GM4 兼容回归测试（5 项）
     └── clip.webm                           # 离线测试样片
 ```
 
