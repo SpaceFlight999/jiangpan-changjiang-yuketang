@@ -1,0 +1,17 @@
+# Local unzipped / build scratch folders
+changjiang-tampermonkey/
+node_modules/
+dist/
+
+# Secrets & local config (never commit API keys)
+.env
+.env.*
+*.key
+*.pem
+*.secret
+api-keys.*
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db
