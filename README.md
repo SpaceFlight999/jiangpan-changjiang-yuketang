@@ -1,13 +1,13 @@
-# 江畔 · 长江雨课堂网页版（v1.3.0）
+# 江畔 · 长江雨课堂网页版（v1.4.0）
 
-适用于 **Windows（Microsoft Edge + 篡改猴）** 与 **iOS / iPadOS（Safari + Stay / Userscripts / Tampermonkey）**。课程连播、练习文字提取、去重、本地记忆与预填都在本机执行；配置 **DeepSeek / Gemini（或任意 OpenAI 兼容）API** 后，支持练习/自测页一键 AI 连续自主答题、自动展开折叠章节、跳过「暂无题目」空小节、自动提交与答错换项重试。刷视频本身不消耗任何模型额度。
+适用于 **Windows（Microsoft Edge + 篡改猴）** 与 **iOS / iPadOS（Safari + Stay / Userscripts / Tampermonkey）**。课程连播支持跨多章节/多容器与多种标签/SVG 图标连续读取全部视频，练习文字提取、去重、本地记忆、预填以及**多区域综合判定自测完成状态**都在本机执行；配置 **DeepSeek / Gemini（或任意 OpenAI 兼容）API** 后，支持练习/自测页一键 AI 连续自主答题、自动展开折叠章节、跳过已完成与「暂无题目」空小节、自动提交与答错换项重试。刷视频本身不消耗任何模型额度。
 
 - **桌面 Edge 详细用户手册**：[docs/USER_MANUAL.md](./docs/USER_MANUAL.md)
 - **iOS / iPadOS Safari 使用手册**：[docs/IOS_SAFARI_MANUAL.md](./docs/IOS_SAFARI_MANUAL.md)（独立适配版：[changjiang-ios-safari.user.js](./changjiang-ios-safari.user.js)）
 - **适配依据、测试与用量对比**：[docs/verification.md](./docs/verification.md)
 - **桌面油猴直接导入包**：[changjiang-tampermonkey.zip](./changjiang-tampermonkey.zip)（无需解压，直接导入 Edge 篡改猴）
-- **iOS Safari 分发包**：[jiangpan-ios-safari-v1.3.0.zip](./jiangpan-ios-safari-v1.3.0.zip)（含 iOS 脚本与 Safari 安装手册）
-- **桌面完整分发包**：[jiangpan-changjiang-v1.3.0-release.zip](./jiangpan-changjiang-v1.3.0-release.zip)（含脚本、油猴导入包与完整中文用户手册）
+- **iOS Safari 分发包**：[jiangpan-ios-safari-v1.4.0.zip](./jiangpan-ios-safari-v1.4.0.zip)（含 iOS 脚本与 Safari 安装手册）
+- **桌面完整分发包**：[jiangpan-changjiang-v1.4.0-release.zip](./jiangpan-changjiang-v1.4.0-release.zip)（含脚本、油猴导入包与完整中文用户手册）
 
 > **隐私声明**：本仓库及所有压缩包均**不含任何个人 API Key、账号凭据或 Cookie**。你在面板中填写的 API Key 仅保存在本机浏览器油猴存储中。
 
@@ -15,11 +15,11 @@
 
 ```text
 .
-├── changjiang.user.js                      # 桌面 Edge 主油猴脚本（v1.3.0）
-├── changjiang-ios-safari.user.js           # iOS / iPadOS Safari 专用版（v1.3.0）
+├── changjiang.user.js                      # 桌面 Edge 主油猴脚本（v1.4.0）
+├── changjiang-ios-safari.user.js           # iOS / iPadOS Safari 专用版（v1.4.0）
 ├── changjiang-tampermonkey.zip             # 桌面篡改猴直接导入包（仅含 changjiang.user.js）
-├── jiangpan-changjiang-v1.3.0-release.zip  # 桌面完整发布包（脚本 + 导入包 + 用户手册）
-├── jiangpan-ios-safari-v1.3.0.zip          # iOS Safari 发布包（iOS 脚本 + Safari 手册）
+├── jiangpan-changjiang-v1.4.0-release.zip  # 桌面完整发布包（脚本 + 导入包 + 用户手册）
+├── jiangpan-ios-safari-v1.4.0.zip          # iOS Safari 发布包（iOS 脚本 + Safari 手册）
 ├── README.md                               # 项目概览与快速开始
 ├── docs/
 │   ├── USER_MANUAL.md                      # 桌面 Edge 详细用户手册与适配路径说明
@@ -27,8 +27,8 @@
 │   ├── verification.md                     # 公开前端适配依据、回归测试与 token 对比
 │   └── superpowers/specs/                  # 初始设计规格文档
 └── tests/
-    ├── browser.test.cjs                    # 桌面 Edge 自动化回归测试（37 项）
-    ├── ios-safari.test.cjs                 # iOS Safari 移动端与 GM4 兼容回归测试（5 项）
+    ├── browser.test.cjs                    # 桌面 Edge 自动化回归测试（41 项）
+    ├── ios-safari.test.cjs                 # iOS Safari 移动端与 GM4 兼容回归测试（6 项）
     └── clip.webm                           # 离线测试样片
 ```
 
@@ -43,8 +43,8 @@
 
 ## 课程连播
 
-- 推荐先进入想看的那节视频，点击 **开始连播**。目录页也可以从已加载的条目开始。默认跟随网页播放速度，可选 1、1.25、1.5、2 倍，进度条右下方显示播放器实际倍速（兼容雨课堂 `XtPlayer` 官方倍速与静音控件）。
-- 脚本等视频真正结束，给网页留出切换时间，再按目录顺序寻找下一段。会尝试展开后续章节，默认跳过非视频和锁定内容。「跳过已完成」依据课程显示的完成标记，可取消。勾选 **「连播自动答题」**（及可选 **「并自动提交」**）后，连播过程遇到视频内随堂文字题弹窗或目录中的普通作业/练习项会自动调用已配置的模型答题并继续。
+- 推荐先进入想看的那节视频，点击 **开始连播**。目录页（含知识点/节点页）也可以从已加载的条目开始。默认跟随网页播放速度，可选 1、1.25、1.5、2 倍，进度条右下方显示播放器实际倍速（兼容雨课堂 `XtPlayer` 官方倍速与静音控件）。
+- 脚本等视频真正结束，给网页留出切换时间，再连续扫描页面内全部视频及所有可见章节/目录容器（支持「视频 / 片段 / 微课 / 录播 / 核心视频」等视频标签、SVG 视频图标 `icon-a-4shipin`、时长进度标识、同页多播放器与无标签视频列表），自动等待异步折叠章节展开并跨单元/知识点续播，同时排除图文、讨论、作业和未解锁项。「跳过已完成」依据课程显示的完成标记，可取消。勾选 **「连播自动答题」**（及可选 **「并自动提交」**）后，连播过程遇到视频内随堂文字题弹窗或目录中的普通作业/练习项会自动调用已配置的模型答题并继续。
 - 点击 **暂停连播** 会取消尚未发出的切节操作。手动暂停网页播放器后可以从原播放器继续。右上角「−」或面板内的 `Esc` 可以收起，收起不影响连播。
 - 如果浏览器拦截有声播放，可勾选「静音播放」再开始，或先手动点一下播放器。**后台挂机建议**：将课程拖成独立 Edge 窗口（不要最小化，可被其他窗口覆盖或放至 Windows 第二个虚拟桌面）、在 `edge://settings/system` 将 `changjiang.yuketang.cn` 加入「永不使这些站点休眠」，并开启「静音播放」。旧版 `/v2/web/` 播放器自身会监听窗口失焦事件，网站策略与浏览器限制仍然有效。[浏览器自动播放规则](https://developer.mozilla.org/zh-CN/docs/Web/Media/Guides/Autoplay)
 
@@ -59,7 +59,8 @@
    - 点击 **保存配置**，再点 **测试连接** 确认可用（首次跨域请求时如油猴弹出域名放行提示，允许对应 API 域名即可）。
 2. 在练习或自测页，直接点击 **AI 自主答题**。脚本会先在本地过滤已答、锁定、图片/无法还原公式的题，再合并重复题并优先复用本课记忆，**仅把剩余未知文字题**发给模型。API 设置里默认勾选 **「深度思考提准确率」**（附带课程主题，在 `<think>` 中逐项核对否定词与多选细节后再输出 `<ans>`，并自动过滤 Gemini 2.5 原生思考分段）；若追求极限省输出 token 可取消勾选。
 3. 勾选 **「预填后自动提交」** 后，无论是点 **AI 自主答题** 还是手动点 **预填答案**，只要本页所有可见题目均成功预填且无图片/手动题或未确认项，都会等待页面提交按钮（含雨课堂 `RainBtn`）解除禁用后自动点击提交及二次确认。若有图片题或任意失败项，会停止提交并提示人工核对。考试、测验（`/exam/`、`/quiz/`）、直播和教师页始终不启用面板。
-4. 默认开启 **「答错自动换项重试」** 与 **「答完自动下一节」**：
+4. 默认开启 **「答错自动换项重试」**、**「答完自动下一节」** 与 **「跳过已完成」**：
+   - **智能自测完成状态综合判定**：针对自测题不在左侧目录标「已完成」的情况，脚本会综合爬取页面顶部/侧栏掌握度、进度条、答题卡题号状态、得分/完成比例、重测/查看报告按钮以及界面中对应的任务卡片（并自动屏蔽题干文字、非激活标签和其它章节卡片的干扰），准确区分「已完成」「进行中」「未完成」与「暂无题目」。对已完成自测 0 模型调用直接跳过；对仅完成部分题目的逐题页自动点答题卡或「下一题」继续完成剩余题目。
    - 自动提交后若页面判错/半对且仍允许改选（哪怕网页保留了上次勾选的选项），脚本会自动排除已错选项并切换其它选项（多选题会自动取消多余旧勾选并勾选新项）重新提交，直至通过或用完重试次数，且仅在通过后才写入本课记忆。
    - 点击 **AI 自主答题** 后会自动进入连续模式（按钮变为「停止连续答题」可随时中止），当前节答完会自动展开后续折叠章节/知识点目录并跳至下一节待做自测或练习；遇到「暂无题目，请选择其它适合你的知识点」等无题空小节会自动跳过（不消耗模型额度）。
 4. 如需手动操作或暂不配置 API，仍可点击 **读取本页练习 → 复制题目**，在答案框按以下格式每行填写一题后点 **预填答案**：

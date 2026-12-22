@@ -991,3 +991,164 @@ test('在“暂无题目”空自测页直接点 AI 自主答题，自动跳过�
   await until(p, '目录中没有后续待做的练习或自测');
   assert.equal(await p.evaluate(() => window.done12), 1);
 });
+
+test('视频连播连续读取所有类型视频并跨多章节容器，过滤非视频与标题含视频的讨论', async t => {
+  const ch1 = `<div class="nav-list">
+    ${active}
+    ${row('doc1', '图文')}
+    ${row('v2', '微课')}
+    <div class="leaf-item" data-id="v3"><div class="leaf-item-left"><svg class="icon"><use xlink:href="#icon-a-4shipin"></use></svg><span class="leaf-item-title">第三节导数</span></div></div>
+    <div class="leaf-item" data-id="v4"><div class="leaf-item-left"><span class="leaf-item-title">第四节积分</span></div><div class="progress-time">08:35</div></div>
+  </div>`;
+  const ch2 = `<div class="nav-list">
+    ${row('v5', '核心视频')}
+    ${row('v6', '录播')}
+    <div class="leaf-item" data-id="disc"><div class="leaf-item-left"><span class="leaf-item-tag">讨论</span><span class="leaf-item-title">关于视频的讨论</span></div></div>
+  </div>`;
+  const p = await fixture(t, videoPage, ch1 + ch2 + media());
+  await p.evaluate(() => {
+    const ids = ['v2', 'v3', 'v4', 'v5', 'v6'];
+    ids.forEach((id, idx) => {
+      const el = document.querySelector(`[data-id="${id}"]`);
+      el.onclick = () => {
+        document.querySelectorAll('.is-active').forEach(x => x.classList.remove('is-active'));
+        el.classList.add('is-active');
+        history.pushState({}, '', '/ai-workspace/lms-graph/123/video/' + (idx + 2));
+        document.querySelector('video').src = `/fixture/${idx + 2}.webm`;
+      };
+    });
+  });
+  await start(p);
+  await p.locator(panel + ' #status').filter({ hasText: '目录中没有后续可播放的视频' }).waitFor({ state: 'visible', timeout: 22000 });
+  assert.deepEqual(await clicks(p), ['v2', 'v3', 'v4', 'v5', 'v6']);
+});
+
+test('同页多视频与异步慢加载折叠章节：连续播完本页全部视频并等待展开后继续', async t => {
+  const nodeUrl = graph + '/node/10';
+  const body = catalog(
+    active
+    + '<div class="nav-item-title" id="lazy-ch"><i class="expand-icon icon-jiantoudan-xiangxia"></i><span>第二章</span></div><div id="lazy-box"></div>'
+  ) + `<div class="learning-space-video">
+    <div class="learning-center-player"><video id="vid1" muted preload="auto" src="/fixture/1.webm" controls></video></div>
+    <div class="learning-center-player"><video id="vid2" muted preload="auto" src="/fixture/2.webm" controls></video></div>
+  </div>`;
+  const p = await fixture(t, nodeUrl, body);
+  await p.evaluate(v9Html => {
+    const ch = document.querySelector('#lazy-ch');
+    ch.onclick = () => {
+      // 模拟慢网络 550ms 异步展开章节（超过旧版 360ms）
+      setTimeout(() => {
+        ch.classList.add('is-expand');
+        document.querySelector('#lazy-box').innerHTML = v9Html;
+      }, 550);
+    };
+  }, row('v9', '教学视频'));
+  await start(p);
+  await p.waitForFunction(() => window.clicked.includes('v9'), { timeout: 15000 });
+  const ended = await p.evaluate(() => [document.querySelector('#vid1').ended, document.querySelector('#vid2').ended]);
+  assert.deepEqual(ended, [true, true]);
+  assert.deepEqual(await clicks(p), ['v9']);
+});
+
+test('自测完成状态智能多区域爬取与综合判定：无目录标记也能跳过已完成，且不被干扰文本误判', async t => {
+  const st1 = graph + '/self-test/101';
+  const st2 = graph + '/self-test/102';
+  const st3 = graph + '/self-test/103';
+  const body = catalog(
+    row('st1', '自测', 'is-active')
+    + row('st2', '自测')
+    + row('st3', '自测')
+    + '<div class="leaf-item" data-id="st4"><div class="leaf-item-left"><span class="leaf-item-tag">自测</span><span class="leaf-item-title">第四节自测</span></div><div class="leaf-item-status"></div></div>'
+  ) + `<header class="self-test-header" id="st-bar">
+      <div class="el-tabs__item">视频 已完成</div>
+      <div class="el-tabs__item is-active">自测</div>
+      <span class="mastery-badge">已掌握</span>
+      <span class="mastery-rate">掌握度：100%</span>
+      <span class="done-ratio">已完成 3/3</span>
+    </header>
+    <aside class="answer-card" id="sheet">
+      <span class="card-item is-done">1</span>
+      <span class="card-item is-done">2</span>
+      <span class="card-item is-done">3</span>
+    </aside>
+    <div class="overview-cards"><div class="task-card"><span>第四节自测</span><span class="status">已完成</span></div></div>
+    <main id="stage"><form>${one}<div class="rain-btn" id="submit">提交</div></form></main>`;
+  const p = await fixture(t, st1, body);
+  await p.evaluate(({ st2, st3, trapQ }) => {
+    window.apiCalls = 0;
+    window.st3Submitted = 0;
+    window.__mockGM = () => {
+      window.apiCalls++;
+      return { status: 200, body: { choices: [{ message: { content: '<ans>1B</ans>' } }] } };
+    };
+    document.querySelector('[data-id="st2"]').onclick = () => {
+      document.querySelector('.is-active').classList.remove('is-active');
+      document.querySelector('[data-id="st2"]').classList.add('is-active');
+      history.pushState({}, '', st2);
+      document.querySelector('#st-bar').innerHTML = '<div class="el-tabs__item">视频 已完成</div><div class="el-tabs__item is-active">自测</div>';
+      document.querySelector('#sheet').innerHTML = '';
+      document.querySelector('#stage').innerHTML = '<div class="self-test-result"><h3>本知识点自测已完成</h3><p>得分 100/100</p><button type="button">再测一次</button></div>';
+      window.dispatchEvent(new Event('urlchange'));
+    };
+    document.querySelector('[data-id="st3"]').onclick = () => {
+      document.querySelector('.is-active').classList.remove('is-active');
+      document.querySelector('[data-id="st3"]').classList.add('is-active');
+      history.pushState({}, '', st3);
+      document.querySelector('#st-bar').innerHTML = '<div class="el-tabs__item">视频 已完成</div><div class="el-tabs__item is-active">自测</div><span class="status">未完成</span><span class="ratio">已完成 0/1</span>';
+      document.querySelector('#sheet').innerHTML = '';
+      document.querySelector('#stage').innerHTML = `<form>${trapQ}<div class="rain-btn" id="submit">提交</div></form>`;
+      document.querySelector('#stage #submit').onclick = () => {
+        window.st3Submitted++;
+        document.querySelectorAll('#stage input').forEach(i => i.disabled = true);
+      };
+      window.dispatchEvent(new Event('urlchange'));
+    };
+  }, {
+    st2, st3,
+    trapQ: problem(1, '某工程已完成 100%，下列说法正确的是？', ['进度为零', '进度已满', '进度未知']),
+  });
+  await p.locator(panel + ' #apiBox summary').click();
+  await view(p, 'apiKey').fill('mock-smart-key');
+  await click(p, 'apiSave');
+  await view(p, 'autoSubmit').check();
+  await click(p, 'aiSolve');
+  await p.locator(panel + ' #status').filter({ hasText: '目录中没有后续待做的练习或自测' }).waitFor({ state: 'visible', timeout: 12000 });
+  assert.equal(await p.evaluate(() => window.apiCalls), 1, '已完成自测 st1/st2/st4 不应消耗任何模型调用');
+  assert.equal(await p.evaluate(() => window.st3Submitted), 1, '未完成自测 st3 虽题干含“已完成 100%”与非激活视频标签，仍须正常作答');
+  assert.deepEqual(await clicks(p), ['st2', 'st3', 'submit']);
+});
+
+test('自测逐题页仅完成部分题目时综合判定为进行中，自动点击答题卡切至未答题完成作答', async t => {
+  const st1 = graph + '/self-test/201';
+  const q1Done = problem(1, '第一题已完成', ['甲', '乙'], '单选题', 'disabled');
+  const q2Todo = problem(2, '水的化学式是？', ['氧气', 'H<sub>2</sub>O', '二氧化碳']);
+  const body = `<header class="self-test-header"><span class="ratio">已完成 1/2</span></header>
+    <aside class="answer-card">
+      <button type="button" class="card-item is-done is-active" id="chip1">1</button>
+      <button type="button" class="card-item" id="chip2">2</button>
+    </aside>
+    <main id="stage"><form>${q1Done}<div class="rain-btn disabled" id="submit">提交</div></form></main>`;
+  const p = await fixture(t, st1, body);
+  await p.evaluate(q2Html => {
+    window.q2Done = 0;
+    window.__mockGM = () => ({ status: 200, body: { choices: [{ message: { content: '<ans>1B</ans>' } }] } });
+    document.querySelector('#chip2').onclick = () => {
+      document.querySelector('#chip1').classList.remove('is-active');
+      document.querySelector('#chip2').classList.add('is-active');
+      document.querySelector('#stage').innerHTML = `<form>${q2Html}<div class="rain-btn" id="submit">提交</div></form>`;
+      document.querySelector('#stage #submit').onclick = () => {
+        window.q2Done++;
+        document.querySelector('#chip2').classList.add('is-done');
+        document.querySelector('.ratio').textContent = '已完成 2/2';
+      };
+    };
+  }, q2Todo);
+  await p.locator(panel + ' #apiBox summary').click();
+  await view(p, 'apiKey').fill('mock-partial-key');
+  await click(p, 'apiSave');
+  await view(p, 'autoSubmit').check();
+  await click(p, 'aiSolve');
+  await until(p, '已自动提交');
+  assert.equal(await p.evaluate(() => window.q2Done), 1);
+  assert.deepEqual(await selected(p), ['choice2=1']);
+});

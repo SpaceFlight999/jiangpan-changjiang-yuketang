@@ -171,7 +171,7 @@ test('模拟免费 Userscripts（仅异步 GM.*）：iPhone 默认收起胶囊�
 
   // 页面诊断显示 GM4 存储引擎
   await click(p, 'diagnose');
-  assert.match(await view(p, 'diagnosis').innerText(), /江畔 iOS 1\.3\.0 \(GM4\)/);
+  assert.match(await view(p, 'diagnosis').innerText(), /江畔 iOS 1\.4\.0 \(GM4\)/);
 
   // 保存 Gemini 配置并重载页面验证异步 GM.getValue 恢复
   await view(p, 'apiProvider').selectOption('gemini');
@@ -270,7 +270,7 @@ test('无 GM 存储时自动降级 localStorage 保存偏好与本课记忆', as
   const p = await iosFixture(t, exercise, `<form>${one}</form>`, { gmMode: 'none' });
   await click(p, 'mini');
   await click(p, 'diagnose');
-  assert.match(await view(p, 'diagnosis').innerText(), /江畔 iOS 1\.3\.0 \(LS\)/);
+  assert.match(await view(p, 'diagnosis').innerText(), /江畔 iOS 1\.4\.0 \(LS\)/);
   await click(p, 'read');
   await view(p, 'remember').check();
   await view(p, 'answers').fill('1B');
@@ -280,4 +280,38 @@ test('无 GM 存储时自动降级 localStorage 保存偏好与本课记忆', as
   await click(p, 'mini');
   await click(p, 'read');
   assert.match(await view(p, 'stats').innerText(), /记忆命中 1/);
+});
+
+test('iOS Safari 综合判定界面其他区域的自测完成状态，零模型调用跳过已完成自测并续做下一节', async t => {
+  const st1 = graph + '/self-test/301';
+  const st2 = graph + '/self-test/302';
+  const body = catalog(row('st1', '自测', 'is-active') + row('st2', '自测'))
+    + `<header class="self-test-header" id="st-head"><span class="badge">已掌握</span><span class="pct">掌握度 100%</span></header>
+       <main id="stage"><form>${problem(1, '已完成可重练题', ['甲', '乙'])}<div class="rain-btn" id="submit">提交</div></form></main>`;
+  const p = await iosFixture(t, st1, body, { gmMode: 'gm4' });
+  await p.evaluate(({ st2, q2 }) => {
+    window.iosApiCalls = 0;
+    window.st2Done = 0;
+    window.__mockGM = () => {
+      window.iosApiCalls++;
+      return { status: 200, body: { choices: [{ message: { content: '<ans>1B</ans>' } }] } };
+    };
+    document.querySelector('[data-id="st2"]').onclick = () => {
+      document.querySelector('.is-active').classList.remove('is-active');
+      document.querySelector('[data-id="st2"]').classList.add('is-active');
+      history.pushState({}, '', st2);
+      document.querySelector('#st-head').innerHTML = '<span class="badge">未完成</span>';
+      document.querySelector('#stage').innerHTML = `<form>${q2}<div class="rain-btn" id="submit">提交</div></form>`;
+      document.querySelector('#stage #submit').onclick = () => { window.st2Done++; };
+    };
+  }, { st2, q2: problem(1, '地球的天然卫星是？', ['火星', '月球', '金星']) });
+  await click(p, 'mini');
+  await p.locator(panel + ' #apiBox summary').click();
+  await view(p, 'apiKey').fill('mock-ios-smart');
+  await click(p, 'apiSave');
+  await view(p, 'autoSubmit').check();
+  await click(p, 'aiSolve');
+  await until(p, '目录中没有后续待做的练习或自测', 10000);
+  assert.equal(await p.evaluate(() => window.iosApiCalls), 1);
+  assert.equal(await p.evaluate(() => window.st2Done), 1);
 });

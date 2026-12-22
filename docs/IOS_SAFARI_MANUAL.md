@@ -1,4 +1,4 @@
-# 江畔 · iOS / iPadOS Safari 使用手册（v1.3.0）
+# 江畔 · iOS / iPadOS Safari 使用手册（v1.4.0）
 
 本手册适用于 **iPhone / iPad 上的 Safari 浏览器**，配套脚本为 [`changjiang-ios-safari.user.js`](../changjiang-ios-safari.user.js)。
 
@@ -40,8 +40,8 @@
 
 - **多扩展兼容**：同时兼容 `GM_*` 同步接口（Stay / Tampermonkey）、`GM.*` 异步接口（Userscripts 开源扩展），无扩展存储时自动降级 `localStorage`。点「页面诊断」可查看当前识别到的存储模式（`GM` / `GM4` / `LS`）。
 - **防自动放大与安全区**：所有输入框与下拉框固定 `16px` 字号，点击填写 API Key 或选倍速时不会触发 iOS Safari 页面自动放大；面板避开刘海/灵动岛与底部手势条（`env(safe-area-inset-*)`）。
-- **视频内联播放与默认静音**：自动给 `<video>` 添加 `playsinline` / `webkit-playsinline`，避免 iPhone 强行弹出系统全屏播放器遮挡面板；首次在 iOS 上默认勾选 **「静音播放」** 以配合 Safari 自动播放策略；同时兼容 `XtPlayer` 桌面与 H5 移动端倍速列表（`ul[data-type="speed"]`）。
-- **完整 AI 自主连续答题**：支持 **DeepSeek**、**Gemini（默认 `gemini-3.8-flash`）** 与 **自定义 OpenAI 兼容**，包含深度思考提准确率、多选题 Vue 异步勾选、雨课堂 `RainBtn` 自动提交、判错/半对保留选项自动换选重试、答完自动展开折叠目录跳下一节、自动跳过「暂无题目」空小节。
+- **全目录视频连播与内联播放**：跨多章节容器与多种视频标签/SVG 图标连续读取全部视频，支持同页多视频与异步折叠章节展开；自动给 `<video>` 添加 `playsinline` / `webkit-playsinline`，避免 iPhone 强行弹出系统全屏播放器遮挡面板；首次在 iOS 上默认勾选 **「静音播放」** 以配合 Safari 自动播放策略；同时兼容 `XtPlayer` 桌面与 H5 移动端倍速列表（`ul[data-type="speed"]`）。
+- **智能自测完成判定与 AI 连续答题**：支持 **DeepSeek**、**Gemini（默认 `gemini-3.8-flash`）** 与 **自定义 OpenAI 兼容**，综合爬取页面掌握度、进度条、答题卡、得分/重测区与界面任务卡片判定自测完成状态（0 模型调用跳过已完成自测；部分完成自动跳转未答题），包含深度思考提准确率、多选题 Vue 异步勾选、雨课堂 `RainBtn` 自动提交、判错/半对自动换选重试与跳过「暂无题目」空小节。
 - **适配路径与排除范围**：与桌面版一致，支持 `/ai-workspace/lms-graph/...`、`/pro/lms/...`、`/v2/web/...` 学生视频、目录与练习/自测页；严格排除登录页、`/exam/`、`/quiz/`、教师页与直播页。
 
 ---

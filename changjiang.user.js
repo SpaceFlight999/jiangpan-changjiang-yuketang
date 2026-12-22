@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         江畔 · 长江雨课堂连播与练习
 // @namespace    local.jiangpan.changjiang
-// @version      1.3.0
-// @description  网页视频播完按目录连播，支持 DeepSeek / Gemini API 连续自主答题、空自测自动跳过、自动提交与答错重试。
+// @version      1.4.0
+// @description  网页视频播完按全目录连续读取所有视频，支持多区域综合判定自测完成状态、DeepSeek / Gemini API 连续自主答题、空自测自动跳过与答错重试。
 // @match        https://changjiang.yuketang.cn/*
 // @noframes
 // @run-at       document-idle
@@ -28,8 +28,22 @@
     return style.visibility === 'visible' && style.opacity !== '0';
   }
   const visible = (root, sel) => all(root, sel).find(shown);
+  function iconTokens(el) {
+    if (!el) return '';
+    const parts = [];
+    if (typeof el.className === 'string' && el.className) parts.push(el.className);
+    for (const node of el.querySelectorAll('i,svg,use,[class*="icon"]')) {
+      const cls = typeof node.className === 'string' ? node.className : (node.getAttribute('class') || '');
+      if (cls) parts.push(cls);
+      const href = node.getAttribute('href') || node.getAttribute('xlink:href') || '';
+      if (href) parts.push(href);
+    }
+    return parts.join(' ').toLowerCase();
+  }
+  const LOCK_ICON = /(?:^|[\s#_-])(icon--?suo|icon-suoding|icon-a-suomima\d*|icon--shipindaisuo\d*|icon--shipinsuo)(?:$|[\s"'])/i;
   const locked = el => !!el.closest(':disabled,[disabled],[aria-disabled="true"],.is-disabled,.is-disable,.disabled,.is-locked,.leaf-detail-disable')
-    || !!el.querySelector('.icon--suo,.icon-suoding,.project-nav-item__lock');
+    || !!el.querySelector('.icon--suo,.icon-suoding,.project-nav-item__lock,.icon--shipindaisuo,.icon--shipindaisuo1,.icon--shipinsuo,.icon-a-suomima')
+    || LOCK_ICON.test(iconTokens(el));
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
   // 按学生页白名单选择作用范围。地址参数、登录信息和其它页面内容都不参与题目提取。
@@ -37,13 +51,14 @@
     const { origin, pathname } = doc.location;
     if (origin !== ORIGIN) return null;
     const path = pathname.replace(/\/+$/, '');
-    let m = path.match(/^\/ai-workspace\/lms-graph\/([^/]+)(?:\/(video|exercise|self-test|node|project-overview)(?:\/[^/]+)*)?$/)
-      || path.match(/^\/pro\/lms\/[^/]+\/([^/]+)\/(studycontent|video|homework)(?:\/[^/]+)*$/);
+    if (/\/(exam|quiz|teacher|live)(?:\/|$)/i.test(path)) return null;
+    let m = path.match(/^\/ai-workspace\/lms-graph\/([^/]+)(?:\/(video|exercise|self-test|node|project-overview|courseware|learn|study)(?:\/[^/]+)*)?$/)
+      || path.match(/^\/pro\/lms\/[^/]+\/([^/]+)\/(studycontent|video|homework|exercise|self-test)(?:\/[^/]+)*$/);
     if (m) {
       const type = m[2] === 'video' ? 'video' : /^(exercise|self-test|homework)$/.test(m[2]) ? 'exercise' : 'list';
       return { doc, path, course: m[1], type };
     }
-    m = path.match(/^\/v2\/web\/(studentLog|xcloud\/video-student|(?:cloud\/student\/)?exercise|iframe-exercise|iframe-self-test)\/([^/]+)(?:\/[^/]+){0,2}$/);
+    m = path.match(/^\/v2\/web\/(studentLog|xcloud\/video-student|(?:cloud\/student\/)?exercise|iframe-exercise|iframe-self-test)\/([^/]+)(?:\/[^/]+)*$/);
     if (!m) return null;
     const type = m[1] === 'studentLog' ? 'list' : m[1].endsWith('video-student') ? 'video' : 'exercise';
     return { doc, path, course: m[2], type };
@@ -52,11 +67,22 @@
   function currentPage() {
     const root = route(document);
     if (!root) return null;
-    if (root.type === 'video') return root;
+    if (root.type === 'video') {
+      if (mainVideos(root.doc).length) return root;
+      for (const frame of all(document, 'iframe')) {
+        if (!shown(frame) || !frame.contentDocument) continue;
+        if (mainVideos(frame.contentDocument).length) return { ...root, doc: frame.contentDocument };
+      }
+      return root;
+    }
     for (const frame of all(document, 'iframe')) {
       if (!shown(frame) || !frame.contentDocument) continue;
       const inner = route(frame.contentDocument);
       if (inner?.course === root.course && (root.type === 'list' || inner.type === 'exercise')) return inner;
+    }
+    if (root.type === 'list') {
+      if (mainVideos(root.doc).length) return { ...root, type: 'video' };
+      if (all(root.doc, '.problem-common').some(shown)) return { ...root, type: 'exercise' };
     }
     return root;
   }
@@ -84,22 +110,59 @@
   let aiBusy = false;
   let autoSolvedPath = '';
   let exerciseEnteredAt = 0;
+  let playedVideos = new WeakSet();
+  const completedSelfTests = new Set();
 
-  // 目录中的类型标签与标题分开，避免把标题里含“视频”的测试误判为视频。
-  const LEAF = '.leaf-item,.project-nav-leaf,.leaf-detail';
-  const TITLE = '.leaf-item-title,.project-nav-leaf__title,.leaf-title .title,.text.text-ellipsis';
-  const TREE = '.learning-space-student-chapter-nav,.learning-space-student-knowledge-nav,.learning-space-student-project-nav,.study-content__container,.course-content,.nav-list,.leaf-list';
+  // 目录中的类型标签与标题分开，避免把标题里含“视频”的测试误判为视频；同时兼容多章节容器、SVG 图标与无标签视频列表。
+  const LEAF = '.leaf-item,.project-nav-leaf,.leaf-detail,.section-leaf-item,.study-unit-item,.course-leaf-item,.video-list-item';
+  const TITLE = '.leaf-item-title,.project-nav-leaf__title,.leaf-title .title,.text.text-ellipsis,.leaf-name,.item-title,.video-title';
+  const TAG = '.leaf-item-tag,.project-nav-leaf__tag,.leaf-title .unit-tag,.leaf-tag,.item-tag,.type-tag';
+  const TREE = '.learning-space-student-chapter-nav,.learning-space-student-knowledge-nav,.learning-space-student-project-nav,.study-content__container,.course-content,.nav-list,.leaf-list,.chapter-list,.video-list';
   const EXPAND = [
     '.nav-item-node-inner > .expand-icon:not(.is-expanded)',
-    '.nav-item-title:not(.is-expand) > .expand-icon.icon-jiantoudan-xiangxia',
+    '.nav-item-title:not(.is-expand) > .expand-icon',
     '.project-nav-item__expand:not(.is-expanded)',
     '.chapter-list > .header .icon--xialajiantouxiangyou',
     '.section-list > .header .icon--xialajiantouxiangyou',
+    '.chapter-list > .header .icon-xialajiantou-xiangyou',
+    '.section-list > .header .icon-xialajiantou-xiangyou',
+    '.el-collapse-item__header:not(.is-active)',
+    '.el-tree-node__expand-icon:not(.expanded):not(.is-leaf)',
   ].join(',');
-  const ACTIVE = '.is-active,.is-actived,[aria-current="true"],[aria-current="page"]';
+  const ACTIVE = '.is-active,.is-actived,.is-current,.active,[aria-current="true"],[aria-current="page"]';
+  const NON_VIDEO_TAG = /(作业|练习|自测|习题|测验|测试|考试|监考|图文|文档|课件|PPT|PDF|讨论|公告|链接|外链|直播|投票|问卷|阅读|资料|附件|音频|实训|实验|编程|互评|主题讨论|homework|exercise|self-?test|quiz|exam|doc|pdf|ppt|live|discuss|poll|link|audio)/i;
+  const VIDEO_TAG = /(视频|片段|微课|慕课|录播|回放|音视频|点播|讲解|网课|mooc|video|clip|media|mp4)/i;
+  const NON_VIDEO_ICON = /(?:^|[\s#_-])(icon--?zuoye\d*|icon-a-8zuoye|icon-jiaoxueneirong-8zuoye|icon-a-leixing11zice|icon-daiwanchengzuoye|icon--?tuwen|icon--?kejian|icon--?taolun|icon--?zhibo|icon--?kaoshi|icon--?wendang|icon--?lianjie|icon--?toupiao|icon--?wenjuan|icon--?yinpin)(?:$|[\s"'])/i;
+  const VIDEO_ICON = /(?:^|[\s#_-])(icon--?shipin\d*|icon-a-4shipin|icon-jiaoxueneirong-4shipin|icon-darkshipin|icon-shipinkai|icon-shipinbukebianji\d*|icon--?shipinbukebianji\d*|icon--?bofang\w*|icon--?video\w*|icon-play\w*)(?:$|[\s"'])/i;
+  const DONE_ICON = /(?:^|[\s#_-])(icon-yuanquangou|icon-yuanquangou-mianzhuang\d*|icon-yuanquangouda-mianzhuang(?:-\d+)?|icon-biaojiyiwancheng|icon--?yiwancheng|icon-wancheng|icon-16-xiaochicunduigoulv|icon-duigou|icon-cz_success|icon-zhengque-mian)(?:$|[\s"'])/i;
+  const UNDONE_ICON = /(?:^|[\s#_-])(icon-yuanquangou-bandui\d*|icon-biaojiweiwancheng|icon--?weiwancheng|icon-yuanquancha(?:-mianzhuang)?|icon-cuowu|icon--banduibancuo)(?:$|[\s"'])/i;
+  const NEG_STATUS_RE = /(未完成|未通过|未掌握|未达标|未开始|未作答|待完成|待作答|待提交|尚未完成|未提交|未交卷|还差\s*\d+\s*题|剩余\s*\d+\s*题)/;
+  const POS_STATUS_RE = /(自测已完成|自测已通过|自测完成|通过自测|练习完成|练习已完成|作答完成|测试完成|全部完成|全部答对|本节已完成|恭喜完成|恭喜通过|掌握达标|已完成|已通过|已掌握|已达标|已交卷|已提交)/;
+
   const mediaTitle = doc => text(doc.querySelector('.learning-space-control-unit .unit-title,.header-bar .title'));
+  const isActiveLeaf = el => el.matches(LEAF) && (el.matches(ACTIVE) || !!el.querySelector(ACTIVE)
+    || !!el.closest('.nav-item-leaf-box.is-active,.nav-item-leaf-box.active'));
+  function visibleTrees(doc) {
+    const found = all(doc, TREE).filter(shown);
+    return found.filter(el => !found.some(other => other !== el && other.contains(el)));
+  }
+  function collectCatalogNodes(trees) {
+    const raw = [];
+    const seen = new Set();
+    const sel = LEAF + ',' + EXPAND + ',.nav-item-title.is-active,.project-nav-item__title.is-active';
+    for (const tree of trees) {
+      for (const el of all(tree, sel)) {
+        if (!shown(el) || seen.has(el)) continue;
+        if (el.matches(LEAF) && el.parentElement?.closest(LEAF) && seen.has(el.parentElement.closest(LEAF))) continue;
+        seen.add(el);
+        raw.push(el);
+      }
+    }
+    return raw;
+  }
   function position(doc) {
-    const item = doc.querySelector(':is(' + LEAF + '):is(' + ACTIVE + ')');
+    const item = all(doc, LEAF).find(el => shown(el) && isActiveLeaf(el))
+      || doc.querySelector(':is(' + LEAF + '):is(' + ACTIVE + ')');
     return { item, name: text(item?.querySelector(TITLE)), title: mediaTitle(doc) };
   }
   function moved(before, after) {
@@ -107,67 +170,187 @@
     return before.item && after.item && before.item !== after.item
       && (before.item.isConnected || before.name !== after.name);
   }
-  function isVideo(item) {
-    const tag = text(item.querySelector('.leaf-item-tag,.project-nav-leaf__tag,.leaf-title .unit-tag'));
-    return tag ? /^(视频|视频课|视频片段|片段|video|clip)$/i.test(tag) : !!item.querySelector('.icon--shipin');
-  }
   function isExercise(item) {
     if (item.querySelector('.exam-proctor') || /监考|考试/.test(text(item))) return false;
-    const tag = text(item.querySelector('.leaf-item-tag,.project-nav-leaf__tag,.leaf-title .unit-tag'));
-    return tag ? /^(作业|练习|自测|习题|章节测验|随堂测验|homework|exercise|self-test)$/i.test(tag)
-      : !!item.querySelector('.icon--zuoye');
+    const tag = text(item.querySelector(TAG));
+    if (tag) {
+      return /^(作业|练习|自测|习题|章节测验|随堂测验|课后练习|课后作业|单元测验|知识点自测|在线练习|homework|exercise|self-?test)$/i.test(tag)
+        || /(?:自测|作业|练习|习题)/.test(tag);
+    }
+    const tokens = iconTokens(item);
+    if (/(?:^|[\s#_-])(icon--?zuoye\d*|icon-a-8zuoye|icon-jiaoxueneirong-8zuoye|icon-a-leixing11zice|icon-daiwanchengzuoye)(?:$|[\s"'])/i.test(tokens)) return true;
+    const href = item.getAttribute('href') || item.querySelector('a[href]')?.getAttribute('href') || '';
+    return /\/(exercise|self-test|homework)(?:\/|$)/i.test(href);
+  }
+  function isVideo(item) {
+    if (item.querySelector('.exam-proctor') || /监考|考试/.test(text(item)) || isExercise(item)) return false;
+    const tag = text(item.querySelector(TAG));
+    if (tag) {
+      if (NON_VIDEO_TAG.test(tag)) return false;
+      if (VIDEO_TAG.test(tag)) return true;
+    }
+    const tokens = iconTokens(item);
+    if (NON_VIDEO_ICON.test(tokens)) return false;
+    if (VIDEO_ICON.test(tokens)) return true;
+    const dtype = (item.getAttribute('data-type') || item.getAttribute('data-leaf-type') || '').trim();
+    if (/^(video|clip|mooc|media|0)$/i.test(dtype)) return true;
+    const href = item.getAttribute('href') || item.querySelector('a[href]')?.getAttribute('href') || '';
+    if (/\/(video|video-student)(?:\/|$)/i.test(href)) return true;
+    const meta = text(item.querySelector('.progress-wrap,.progress-time,.leaf-item-status,.project-nav-leaf__status,.duration,.time,.video-time'));
+    if (/(?:\b\d{1,2}:\d{2}\b|\d+\s*分\s*\d*\s*秒|已观看|未观看|观看至|观看进度|播放进度)/.test(meta)) return true;
+    // 无类型标签且无非视频图标的纯目录视频项（如视频选集列表或无标签课程目录）
+    if (!tag) {
+      const title = text(item.querySelector(TITLE)) || text(item);
+      if (title && !/(考试|监考|测验|自测|作业|习题|讨论|公告|问卷|投票|课件|PPT|PDF|直播|文档|图文)/i.test(title)) {
+        if (item.closest('.video-list,[class*="video-list"],.learning-space-video')) return true;
+        const parent = item.closest(TREE);
+        if (parent && !all(parent, LEAF).some(el => text(el.querySelector(TAG)))) return true;
+      }
+    }
+    return false;
   }
   const isTargetLeaf = item => isVideo(item) || (prefs.autoQuiz && isExercise(item));
-  function completed(item) {
-    return !!item.querySelector('.icon-yuanquangou,.icon-yuanquangou-mianzhuang')
-      || /已完成|(?:^|\D)100\s*%/.test(text(item.querySelector('.progress-wrap,.progress-time,.leaf-item-status,.project-nav-leaf__status')));
+  function selfTestKeys(course, path, item) {
+    const keys = [];
+    if (course && path) keys.push('p:' + course + ':' + path);
+    if (course && item) {
+      const id = item.getAttribute('data-id') || item.getAttribute('data-leaf-id') || item.getAttribute('data-node-id') || '';
+      if (id) keys.push('i:' + course + ':' + id);
+      const t = text(item.querySelector(TITLE));
+      if (t && t.length >= 2) keys.push('t:' + course + ':' + t);
+    }
+    return keys;
+  }
+  function rememberCompletedSelfTest(course, path, doc) {
+    const activeItem = (doc && all(doc, LEAF).find(el => shown(el) && isActiveLeaf(el)))
+      || all(document, LEAF).find(el => shown(el) && isActiveLeaf(el));
+    for (const k of selfTestKeys(course, path, activeItem)) completedSelfTests.add(k);
+  }
+  function inlineCompleted(item) {
+    if (!item) return false;
+    const statusBox = item.querySelector('.progress-wrap,.progress-time,.leaf-item-status,.project-nav-leaf__status,.leaf-status,.item-status,.status');
+    const statusText = text(statusBox);
+    if (NEG_STATUS_RE.test(statusText)) return false;
+    const tokens = iconTokens(statusBox || item);
+    if (!UNDONE_ICON.test(tokens) && DONE_ICON.test(tokens)) return true;
+    return /(?:已完成|已通过|已掌握|已达标|(?:^|\D)100(?:\.0+)?\s*%)/.test(statusText);
+  }
+  function isCompletedElsewhere(doc, item) {
+    if (!item || !isExercise(item)) return false;
+    const course = page?.course || route(doc)?.course || route(document)?.course || '';
+    if (selfTestKeys(course, '', item).some(k => completedSelfTests.has(k))) return true;
+    const leafId = item.getAttribute('data-id') || item.getAttribute('data-leaf-id') || item.getAttribute('data-node-id') || '';
+    const leafTitle = text(item.querySelector(TITLE));
+    if (!leafId && leafTitle.length < 2) return false;
+    const docs = doc === document ? [document] : [doc, document];
+    for (const d of docs) {
+      for (const card of all(d, '[class*="card"],[class*="task"],[class*="test"],[class*="item"],[class*="row"],tr,li').filter(shown)) {
+        if (card.closest('#' + ID) || card.closest(TREE) || card.closest('.problem-common')) continue;
+        const s = text(card);
+        if (!s || s.length > 180) continue;
+        const idMatch = leafId && (card.getAttribute('data-id') === leafId || card.getAttribute('data-leaf-id') === leafId
+          || !!card.querySelector(`a[href$="/${leafId}"]`));
+        const titleMatch = leafTitle.length >= 2 && s.includes(leafTitle);
+        if (!idMatch && !titleMatch) continue;
+        if (NEG_STATUS_RE.test(s)) continue;
+        const tokens = iconTokens(card);
+        if ((!UNDONE_ICON.test(tokens) && DONE_ICON.test(tokens))
+          || POS_STATUS_RE.test(s)
+          || /(?:完成度|掌握度|正确率|进度)\s*[:：]?\s*100(?:\.0+)?\s*%/.test(s)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+  function completed(item, doc = item?.ownerDocument) {
+    return inlineCompleted(item) || (doc ? isCompletedElsewhere(doc, item) : false);
   }
   const SIDEBAR_OPEN = '.learning-space-student .menu-nav-btn,.header-bar .catalogue,.nav-btn.icon-zhankai,.icon-zhankai1';
-  const hasNav = doc => !!(visible(doc, TREE) || visible(doc, SIDEBAR_OPEN)
-    || visible(doc, '.learning-space-control-unit .control-right .unit-arrow.arrow-reverse:not(.is-disable),.header-bar .btn-next'));
+  const hasNav = doc => !!(visibleTrees(doc).length || visible(doc, SIDEBAR_OPEN)
+    || visible(doc, '.learning-space-control-unit .control-right .unit-arrow.arrow-reverse:not(.is-disable),.header-bar .btn-next,.nav-footer .nav-next:not(.is-disabled)'));
   function nextStep(doc, first, onlyExercise = false) {
     const filter = visible(doc, '.nav-search input,.study-content__container .search-input input');
     if (filter?.value.trim()) return { reason: '请清空目录搜索，再继续' };
     const wantLeaf = el => onlyExercise ? isExercise(el) : isTargetLeaf(el);
-    const tree = visible(doc, TREE);
-    if (!tree) {
+    const trees = visibleTrees(doc);
+    if (!trees.length) {
       const show = visible(doc, SIDEBAR_OPEN);
       if (show && !locked(show)) return { expand: show };
     }
-    if (tree) {
-      const nodes = all(tree, LEAF + ',' + EXPAND + ',.nav-item-title.is-active,.project-nav-item__title.is-active').filter(shown);
-      let at = nodes.findIndex(el => el.matches(LEAF) && el.matches(ACTIVE));
+    if (trees.length) {
+      const nodes = collectCatalogNodes(trees);
+      let at = nodes.findIndex(isActiveLeaf);
+      if (at < 0 && !first) {
+        const seg = doc.location.pathname.replace(/\/+$/, '').split('/').pop();
+        if (seg && /^[\w-]+$/.test(seg)) {
+          const byId = nodes.filter(el => el.matches(LEAF) && (el.getAttribute('data-id') === seg
+            || el.getAttribute('data-leaf-id') === seg || el.getAttribute('data-node-id') === seg
+            || !!el.querySelector(`a[href$="/${seg}"]`)));
+          if (byId.length === 1) at = nodes.indexOf(byId[0]);
+        }
+      }
       if (at < 0 && !first) {
         const title = mediaTitle(doc);
-        const same = nodes.filter(el => title && el.matches(LEAF) && wantLeaf(el) && text(el.querySelector(TITLE)) === title);
-        if (same.length === 1) at = nodes.indexOf(same[0]);
+        if (title) {
+          let same = nodes.filter(el => el.matches(LEAF) && wantLeaf(el) && text(el.querySelector(TITLE)) === title);
+          if (!same.length) {
+            same = nodes.filter(el => {
+              if (!el.matches(LEAF) || !wantLeaf(el)) return false;
+              const t = text(el.querySelector(TITLE));
+              return t.length >= 2 && (title.includes(t) || t.includes(title));
+            });
+          }
+          if (same.length === 1) at = nodes.indexOf(same[0]);
+        }
       }
       if (at < 0) at = nodes.findIndex(el => el.matches('.nav-item-title.is-active,.project-nav-item__title.is-active'));
+      if (at < 0 && !first) {
+        // 当前节可能仍在未展开的折叠章节中，先展开目录以便定位或继续读取后续视频。
+        const collapsed = nodes.find(el => el.matches(EXPAND) && !locked(el));
+        if (collapsed) return { expand: collapsed };
+      }
       if (at >= 0 || first) {
-        for (const el of nodes.slice(at + 1)) {
+        const rest = nodes.slice(at + 1);
+        for (const el of rest) {
           if (locked(el)) continue;
           if (el.matches(EXPAND)) return { expand: el };
-          if (el.matches(LEAF) && wantLeaf(el) && !(prefs.skip && completed(el))) return { target: el };
+          if (el.matches(LEAF) && wantLeaf(el) && !(prefs.skip && completed(el, doc))) return { target: el };
+        }
+        const hasLaterLeaf = rest.some(el => el.matches(LEAF));
+        if (!first && !hasLaterLeaf) {
+          const nextUnit = visible(doc, '.nav-footer .nav-next:not(.is-disabled)')
+            || visible(doc, '.learning-space-control-unit .control-right .unit-arrow.arrow-reverse,.header-bar .btn-next');
+          if (nextUnit && !locked(nextUnit)) return { target: nextUnit };
         }
         if (nodes.length) return { reason: onlyExercise ? '目录中没有后续待做的练习或自测' : prefs.autoQuiz ? '目录中没有后续可处理的课程项' : '目录中没有后续可播放的视频' };
       }
     }
     if (!first) {
-      // 只用课程自己的“下一单元”，不用通用“下一题”；纯练习连续模式无目录时允许使用知识点底部下一项。
+      // 只用课程自己的“下一单元”，不用通用“下一题”；无目录时也允许使用知识点底部下一项。
       const next = visible(doc, '.learning-space-control-unit .control-right .unit-arrow.arrow-reverse,.header-bar .btn-next')
-        || (onlyExercise && visible(doc, '.nav-footer .nav-next:not(.is-disabled)'));
+        || visible(doc, '.nav-footer .nav-next:not(.is-disabled)');
       if (next && !locked(next)) return { target: next };
       if (next) return { reason: onlyExercise ? '本单元练习已全部完成' : '本单元已播完，请查看课程目录' };
     }
-    return { reason: tree ? '无法确定当前位置，请打开要学习的课程节' : '请展开课程目录或打开一个课程节' };
+    return { reason: trees.length ? '无法确定当前位置，请打开要学习的课程节' : '请展开课程目录或打开一个课程节' };
   }
 
-  function mainVideo(doc) {
+  function mainVideos(doc) {
     const candidates = all(doc, 'video').filter(v =>
       shown(v) && !v.closest('.other-video,.digital-human-video-box,.comment-item,.el-dialog,[role="dialog"],.problem-common')
       && v.duration !== Infinity);
     const main = candidates.filter(v => v.closest('.learning-center-player,.xt_video_player_wrap,.xtplayer,.video-main,.main-video,.video-container'));
-    return (main.length ? main : candidates).sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0];
+    return main.length ? main : candidates;
+  }
+  function mainVideo(doc) {
+    const list = mainVideos(doc);
+    if (!list.length) return undefined;
+    if (list.length === 1) return list[0];
+    if (bound?.video && list.includes(bound.video) && !bound.video.ended) return bound.video;
+    const nextUnplayed = list.find(v => !playedVideos.has(v) && !v.ended);
+    if (nextUnplayed) return nextUnplayed;
+    return [...list].sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0];
   }
 
   // 仅在点击切节时写入短效交接标记，允许同一标签页的整页跳转。
@@ -203,14 +386,26 @@
     const activeLoop = running || (fromExercise && practiceLoop);
     if (!activeLoop || change || !page) return;
     const onlyExercise = fromExercise && practiceLoop && !running;
-    const navDoc = fromExercise && !visible(page.doc, TREE) ? document : page.doc;
+    const navDoc = visibleTrees(page.doc).length ? page.doc : document;
     const move = change = { page, media: bound, clicked: false };
     const start = position(navDoc);
     const valid = () => (running || (fromExercise && practiceLoop)) && move === change && samePage(move.page, currentPage())
       && (first || fromExercise || (bound === move.media && bound?.video.ended && bound.src === sourceOf(bound.video)));
     if (!first && !fromExercise) {
+      if (bound?.video) playedVideos.add(bound.video);
       status('本节已播完，正在查找下一节');
       await sleep(1400); // 给网页本身的记录和自动切换留出时间。
+    }
+    if (!first && !fromExercise && valid()) {
+      // 同页内若有多个课程视频，按顺序连续播放完本页全部视频再切换目录。
+      const nextSamePage = mainVideos(page.doc).find(v => v !== bound?.video && !playedVideos.has(v) && !v.ended);
+      if (nextSamePage) {
+        cancelChange();
+        bind(nextSamePage);
+        nextSamePage.scrollIntoView?.({ block: 'nearest' });
+        playOnce();
+        return;
+      }
     }
     const opened = new Set();
     for (let i = 0; i < 120 && valid(); i++) {
@@ -240,8 +435,14 @@
         }
         opened.add(step.expand);
         status('正在自动展开后续章节');
+        const beforeCount = collectCatalogNodes(visibleTrees(doc)).length;
+        step.expand.scrollIntoView?.({ block: 'nearest' });
         step.expand.click();
-        await sleep(360);
+        for (let w = 0; w < 12 && valid(); w++) {
+          await sleep(125);
+          if (!step.expand.isConnected || !step.expand.matches(EXPAND)
+            || collectCatalogNodes(visibleTrees(doc)).length !== beforeCount) break;
+        }
         continue;
       }
       if (!valid()) break;
@@ -254,6 +455,7 @@
         }));
       } catch { /* 禁用站点存储时，页内切换仍可用。 */ }
       status(isExercise(step.target) ? '正在打开下一节练习' : '正在打开视频');
+      step.target.scrollIntoView?.({ block: 'nearest' });
       step.target.click();
       schedule();
       return;
@@ -545,11 +747,16 @@
     }
     if (id !== scanId || !samePage(scope, currentPage())) return;
     const items = groups.filter(q => !q.saved);
-    batch = { scope, groups, items, manual, done, total };
+    const assess = assessSelfTestStatus(scope.doc);
+    batch = { scope, groups, items, manual, done, total, assess };
     ui.read.disabled = false;
     ui.read.textContent = '重新读取';
-    ui.stats.textContent = total ? `共 ${total} 题，已答或锁定 ${done}，需手动 ${manual}，合并重复 ${total - done - manual - groups.length}，记忆命中 ${groups.length - items.length}。`
-      : '没有读到可见题目。请打开练习正文，等加载完成后重读。';
+    const assessNote = assess.evidence.length
+      ? ` 综合状态：${assess.label}（${assess.evidence.slice(0, 3).join(' / ')}）。`
+      : '';
+    ui.stats.textContent = (total ? `共 ${total} 题，已答或锁定 ${done}，需手动 ${manual}，合并重复 ${total - done - manual - groups.length}，记忆命中 ${groups.length - items.length}。`
+      : assess.state === 'completed' ? '本页未见待答题目。'
+      : '没有读到可见题目。请打开练习正文，等加载完成后重读。') + assessNote;
     ui.work.hidden = !groups.length;
     ui.promptBlock.hidden = !items.length;
     ui.prompt.value = compact(items);
@@ -559,7 +766,8 @@
     ui.rememberLabel.hidden = !items.some(q => q.options.length);
     ui.forget.hidden = !Object.keys(bank).length;
     ui.note.textContent = '';
-    status(items.length ? `待答 ${items.length} 题` : groups.length ? '可用本课记忆预填' : '没有待答的文字题');
+    status(items.length ? `待答 ${items.length} 题` : groups.length ? '可用本课记忆预填'
+      : assess.state === 'completed' ? '本节自测已完成' : '没有待答的文字题');
     return batch;
   }
 
@@ -940,22 +1148,298 @@
     return false;
   }
 
+  // 自测完成状态常不在侧栏目录中，需要综合爬取题目区、答题卡、顶部/侧边状态条、掌握度、进度条与操作按钮后判定。
+  const VIDEO_CONTAINER_SEL = '.xt_video_player_container,.xt_video_player_wrap,.learning-center-player,.learning-space-video';
+  const INACTIVE_TAB_SEL = '[role="tab"]:not([aria-selected="true"]):not(.is-active):not(.active),.el-tabs__item:not(.is-active),.tab-item:not(.is-active):not(.active)';
+  const SHEET_SEL = '[class*="answer-card"],[class*="answercard"],[class*="question-card"],[class*="problem-card"],[class*="question-nav"],[class*="problem-nav"],[class*="sheet"],[class*="topic-nav"],[class*="step-list"],[class*="dot-list"],[class*="num-list"],[class*="index-list"],[class*="card-list"],[class*="problem-list"],[class*="question-list"]';
+  const HIGH_ZONE_RE = /self-?test|exercise|practice|quiz|problem-header|problem-result|result|summary|report|mastery|master|achieve|status|progress|score|stat|overview|banner|control-unit|header-bar|finish|complete|badge|tag/i;
+  function assessSelfTestStatus(scopeDoc) {
+    const docs = scopeDoc === document ? [document] : [scopeDoc, document];
+    let qTotal = 0, qDone = 0, qTodo = 0, qManual = 0, qWrong = 0, qCorrect = 0;
+    for (const el of all(scopeDoc, '.problem-common').filter(shown)) {
+      qTotal++;
+      const cardText = text(el.querySelector('.problem-answer-result-card'));
+      if (el.querySelector('.problem-answer-result-card__answer--danger,.icon-cuowu,.icon-cu-cha,.icon--banduibancuo,.icon-yuanquancha,.icon-yuanquancha-mianzhuang')
+        || (/回答错误|回答半对|答错了|作答错误|答案错误/.test(cardText) && !/回答正确|答对了/.test(cardText))) {
+        qWrong++;
+      } else if (el.querySelector('.problem-answer-result-card__answer--success,.icon-cu-xuanzhong,.icon-zhengque-mian')
+        || /回答正确|答对了/.test(cardText)) {
+        qCorrect++;
+      }
+      const q = inspect(el);
+      if (!q) qManual++;
+      else if (q === 'done') qDone++;
+      else qTodo++;
+    }
+
+    let posScore = 0, negScore = 0;
+    let sheetTotal = 0, sheetDone = 0, sheetWrong = 0, sheetTodo = 0, ratioDone = 0;
+    let nextUnansweredChip = null;
+    const evidence = [];
+    const seen = new Set();
+    const addPos = (key, pts, label) => {
+      if (seen.has(key)) return;
+      seen.add(key);
+      posScore += pts;
+      if (label) evidence.push(label);
+    };
+    const addNeg = (key, pts, label) => {
+      if (seen.has(key)) return;
+      seen.add(key);
+      negScore += pts;
+      if (label) evidence.push(label);
+    };
+
+    const activeTitles = new Set([mediaTitle(document), mediaTitle(scopeDoc)].filter(s => s.length >= 2));
+    const otherLeafTitles = new Set();
+    for (const d of docs) {
+      for (const lf of all(d, LEAF).filter(shown)) {
+        const t = text(lf.querySelector(TITLE));
+        if (t.length < 2) continue;
+        if (isActiveLeaf(lf)) activeTitles.add(t);
+        else otherLeafTitles.add(t);
+      }
+    }
+    for (const t of activeTitles) otherLeafTitles.delete(t);
+    const belongsToOtherLeaf = el => {
+      if (!otherLeafTitles.size) return false;
+      const card = el.closest('[class*="card"],[class*="task"],[class*="row"],tr,li');
+      if (!card || card.closest('.answer-card,[class*="answer-card"],[class*="answercard"]')) return false;
+      const s = text(card);
+      if (!s || s.length > 220) return false;
+      if ([...activeTitles].some(t => s.includes(t))) return false;
+      return [...otherLeafTitles].some(t => s.includes(t));
+    };
+
+    const isExcluded = el => !el || !!el.closest('#' + ID) || !!el.closest(TREE)
+      || !!el.closest('.problem-common') || !!el.closest(VIDEO_CONTAINER_SEL) || !!el.closest(INACTIVE_TAB_SEL)
+      || belongsToOtherLeaf(el);
+    const inHighZone = el => {
+      let cur = el;
+      for (let d = 0; d < 5 && cur && cur.nodeType === 1; d++, cur = cur.parentElement) {
+        const cls = (typeof cur.className === 'string' ? cur.className : '') + ' ' + (cur.id || '') + ' ' + (cur.getAttribute('role') || '');
+        if (HIGH_ZONE_RE.test(cls) || cur.matches('[role="tab"][aria-selected="true"],.el-tabs__item.is-active,.tab-item.is-active')) return true;
+      }
+      return scopeDoc !== document && el.ownerDocument === scopeDoc;
+    };
+
+    // 1. 若侧栏当前高亮项本身有完成标记，也作为正向依据之一
+    for (const d of docs) {
+      const activeLeaf = all(d, LEAF).find(el => shown(el) && isActiveLeaf(el));
+      if (activeLeaf && inlineCompleted(activeLeaf)) {
+        addPos('dir-done', 3, '目录标记已完成');
+        break;
+      }
+    }
+
+    // 2. 爬取答题卡 / 题号栏状态
+    for (const d of docs) {
+      for (const box of all(d, SHEET_SEL).filter(shown)) {
+        if (isExcluded(box)) continue;
+        const chips = all(box, 'li,button,a,span,div').filter(el => {
+          if (!shown(el) || el.children.length > 2) return false;
+          const s = text(el);
+          return /^(?:第\s*)?\d{1,3}(?:\s*题)?$/.test(s);
+        }).filter((el, _, arr) => !arr.some(other => other !== el && other.contains(el)));
+        if (chips.length < 2 || chips.length < sheetTotal) continue;
+        sheetTotal = chips.length;
+        sheetDone = sheetWrong = sheetTodo = 0;
+        nextUnansweredChip = null;
+        for (const chip of chips) {
+          const holder = chip.closest('li,button,a,[class*="item"],[class*="chip"],[class*="dot"],[class*="step"]') || chip;
+          const tk = iconTokens(holder) + ' ' + (holder.getAttribute('data-status') || '').toLowerCase();
+          const isChipWrong = /(?:^|[\s#_-])(wrong|is-wrong|error|is-error|danger|is-danger|fail|cuo|bandui|partial|icon-cuowu|icon-cu-cha|icon-yuanquancha|icon--banduibancuo)(?:$|[\s"'])/i.test(tk);
+          const isChipUndone = /(?:^|[\s#_-])(undone|unanswered|unfinished|not-?done|weiwancheng|weida|todo|pending|icon-biaojiweiwancheng|icon--weiwancheng)(?:$|[\s"'])/i.test(tk);
+          const isChipDone = !isChipUndone && (DONE_ICON.test(tk)
+            || /(?:^|[\s#_-])(done|is-done|finished|is-finished|completed|is-completed|answered|is-answered|correct|is-correct|right|is-right|success|is-success|pass|passed|mastered|checked|submitted|yidati|yiwancheng|zhengque)(?:$|[\s"'])/i.test(tk));
+          if (isChipWrong) {
+            sheetWrong++;
+            if (!nextUnansweredChip && !holder.matches(ACTIVE) && !locked(holder)) nextUnansweredChip = holder;
+          } else if (isChipDone) {
+            sheetDone++;
+          } else {
+            sheetTodo++;
+            if (!nextUnansweredChip && !holder.matches(ACTIVE) && !locked(holder)) nextUnansweredChip = holder;
+          }
+        }
+      }
+    }
+    if (sheetTotal >= 2) {
+      if (sheetWrong > 0) addNeg('sheet-wrong', 4, `答题卡错题 ${sheetWrong}/${sheetTotal}`);
+      else if (sheetTodo === 0 && sheetDone === sheetTotal) addPos('sheet-done', 3, `答题卡 ${sheetDone}/${sheetTotal}`);
+      else if (sheetTodo > 0) addNeg('sheet-todo', 3, `答题卡 ${sheetDone}/${sheetTotal}`);
+    }
+
+    // 3. 爬取页面其它区域的进度条、掌握度、状态标签、得分与汇总信息
+    for (const d of docs) {
+      for (const bar of all(d, '[role="progressbar"][aria-valuenow],.el-progress').filter(shown)) {
+        if (isExcluded(bar)) continue;
+        const barText = text(bar.parentElement || bar);
+        if (/(?:视频|观看|课件|课程总进度)/.test(barText) && !/(?:自测|练习|作业|掌握|作答|题)/.test(barText)) continue;
+        let pct = NaN;
+        const vNow = Number(bar.getAttribute('aria-valuenow'));
+        const vMax = Number(bar.getAttribute('aria-valuemax') || '100');
+        if (Number.isFinite(vNow) && Number.isFinite(vMax) && vMax > 0 && bar.hasAttribute('aria-valuenow')) {
+          pct = Math.round((vNow / vMax) * 100);
+        } else {
+          const pm = text(bar).match(/(\d{1,3}(?:\.\d+)?)\s*%/);
+          if (pm) pct = Number(pm[1]);
+        }
+        if (Number.isFinite(pct)) {
+          if (pct >= 100) addPos('bar-100', 3, '进度条 100%');
+          else if (pct >= 0 && pct < 100) addNeg('bar-low', 3, `进度条 ${pct}%`);
+        }
+      }
+
+      for (const el of all(d, 'h1,h2,h3,h4,p,span,div,label,strong,em,small,li,td,th').filter(shown)) {
+        if (el.children.length > 4 || isExcluded(el)) continue;
+        const s = text(el);
+        if (!s || s.length > 100) continue;
+        // 排除仅与视频/课件/总进度相关的文本，避免误判自测状态
+        if (/(?:视频|观看|课件|课程总进度)/.test(s) && !/(?:自测|练习|作业|掌握|作答|题)/.test(s)) continue;
+        const hi = inHighZone(el);
+
+        const negM = s.match(NEG_STATUS_RE);
+        if (negM) addNeg('neg:' + negM[1], hi ? 3 : 2, '状态: ' + negM[1]);
+
+        const ratioM = s.match(/(?:已完成|已答|已做|答对|已通过|做对|完成|自测进度|答题进度)\s*[:：]?\s*(\d+)\s*[/／]\s*(\d+)/)
+          || s.match(/共\s*(\d+)\s*题.{0,12}?(?:已完成|已答|已做|答对|已通过)\s*(\d+)\s*题/);
+        if (ratioM) {
+          const isRev = /^共/.test(ratioM[0]);
+          const doneN = Number(isRev ? ratioM[2] : ratioM[1]);
+          const totN = Number(isRev ? ratioM[1] : ratioM[2]);
+          if (totN > 0) {
+            ratioDone = Math.max(ratioDone, doneN);
+            if (doneN >= totN) addPos(`ratio:${doneN}/${totN}`, 3, `进度 ${doneN}/${totN}`);
+            else addNeg(`ratio:${doneN}/${totN}`, 3, `进度 ${doneN}/${totN}`);
+          }
+        }
+
+        const pctM = s.match(/(完成度|完成率|进度|掌握度|掌握率|正确率|通过率|自测进度|答题进度)\s*[:：]?\s*(\d{1,3}(?:\.\d+)?)\s*%/);
+        if (pctM) {
+          const val = Number(pctM[2]);
+          if (val >= 100) addPos('pct:100', 3, `${pctM[1]} 100%`);
+          else if (val < 100) addNeg('pct:low', 3, `${pctM[1]} ${val}%`);
+        }
+
+        const scoreM = s.match(/(?:得分|成绩|分数)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*[/／]\s*(\d+(?:\.\d+)?)/);
+        if (scoreM) {
+          const got = Number(scoreM[1]), full = Number(scoreM[2]);
+          if (full > 0 && got >= full) addPos('score:full', 3, `得分 ${got}/${full}`);
+          else if (full > 0 && got === 0) addNeg('score:zero', 2, `得分 ${got}/${full}`);
+        }
+
+        if (!NEG_STATUS_RE.test(s)) {
+          const posM = s.match(POS_STATUS_RE);
+          if (posM) {
+            const strongWord = /(自测|练习|掌握|通过|交卷|作答|全部|本节|恭喜)/.test(posM[1]);
+            addPos('pos:' + posM[1], (hi || strongWord) ? 3 : 2, '状态: ' + posM[1]);
+          }
+        }
+
+        if (hi && el.children.length <= 2) {
+          const tk = iconTokens(el);
+          if (!UNDONE_ICON.test(tk) && (DONE_ICON.test(tk)
+            || /\b(is-completed|is-finished|is-passed|is-mastered|self-test-done|test-completed|status-done|status-completed|status-passed|mastered)\b/i.test(tk))) {
+            addPos('icon:done', 2, '页面状态图标: 已完成');
+          } else if (UNDONE_ICON.test(tk)
+            || /\b(is-unfinished|status-unfinished|status-todo|not-mastered|uncompleted)\b/i.test(tk)) {
+            addNeg('icon:undone', 2, '页面状态图标: 未完成');
+          }
+        }
+      }
+    }
+
+    // 4. 操作区按钮信号（提交 / 重测 / 开始自测 / 下一题）
+    let hasSubmitBtn = false, hasRedoBtn = false, hasStartBtn = false, hasNextQBtn = false;
+    for (const d of docs) {
+      if (findActionBtn(d, /^(提交|提交答案|提交作业|确认提交|保存并提交|交卷|submit)$/i)) hasSubmitBtn = true;
+      if (findActionBtn(d, /^(再测一次|再练一次|重新测试|重新自测|重新练习|再次挑战|重新作答|再试一次|重做|查看报告|查看解析|回顾错题)$/i)) hasRedoBtn = true;
+      if (findActionBtn(d, /^(开始自测|开始答题|开始练习|进入自测|立即自测|继续自测|继续答题)$/i)) hasStartBtn = true;
+      if (findActionBtn(d, /^(下一题|下一页)$/i)) hasNextQBtn = true;
+    }
+    if (hasStartBtn) addNeg('btn:start', 3, '待开始自测');
+    if (hasRedoBtn && !hasSubmitBtn && !hasStartBtn && qWrong === 0) addPos('btn:redo', 2, '存在重测/查看报告按钮');
+
+    const empty = isEmptyExercise(scopeDoc);
+
+    // 5. 综合判定
+    let state = 'unknown';
+    if (qWrong > 0 || sheetWrong > 0) {
+      state = 'in_progress';
+    } else if (hasStartBtn && posScore < 3) {
+      state = 'not_started';
+    } else if (negScore > 0) {
+      state = (qDone > 0 || sheetDone > 0 || ratioDone > 0) ? 'in_progress' : 'not_started';
+    } else if (posScore >= 3) {
+      state = 'completed';
+    } else if (qTotal === 0) {
+      if (posScore >= 2 && hasRedoBtn && !hasSubmitBtn && !hasStartBtn) state = 'completed';
+      else if (empty) state = 'empty';
+      else state = 'unknown';
+    } else if (qTodo === 0 && qManual === 0) {
+      state = hasNextQBtn ? 'in_progress' : 'completed';
+    } else {
+      state = (qDone > 0 || sheetDone > 0) ? 'in_progress' : 'not_started';
+    }
+
+    const labelMap = { completed: '已完成', in_progress: '进行中', not_started: '未完成', empty: '暂无题目', unknown: '加载中/未知' };
+    return {
+      state, label: labelMap[state] || '未知',
+      posScore, negScore, evidence,
+      qTotal, qDone, qTodo, qManual, qWrong, qCorrect,
+      sheetTotal, sheetDone, sheetWrong, sheetTodo,
+      nextUnansweredChip, hasNextQBtn, hasStartBtn, hasSubmitBtn, hasRedoBtn, empty,
+    };
+  }
+
   async function solvePractice(opts = {}) {
     if (aiBusy) return;
     aiBusy = true;
     const shouldAdvance = () => (opts.auto || practiceLoop || running) && hasNav(document);
+    const jumpedChips = new Set();
     try {
       const scope = currentPage();
       if (!scope || scope.type !== 'exercise') return;
       for (let round = 0; round < 50; round++) {
         const cur = await readPractice();
         if (!cur || !samePage(scope, currentPage())) return;
+        const assess = cur.assess || assessSelfTestStatus(scope.doc);
+        // 综合判定自测已完成且开启“跳过已完成”：直接跳过，避免浪费模型额度重复作答。
+        if (prefs.skip && assess.state === 'completed') {
+          rememberCompletedSelfTest(scope.course, scope.path, scope.doc);
+          const why = assess.evidence.length ? `（${assess.evidence.slice(0, 2).join('，')}）` : '';
+          ui.note.textContent = `综合判定本节自测已完成${why}，无需重复作答。`;
+          if (shouldAdvance()) {
+            status(`本节自测已完成${why}，查找下一节`);
+            await sleep(450);
+            advance(false, true);
+          } else {
+            status(`本节自测已完成${why}`);
+          }
+          return;
+        }
         if (!cur.groups.length) {
           if (cur.manual > 0) {
             if (running || practiceLoop) stop('练习含需手动处理的题目，已暂停连续答题');
             return;
           }
+          // 若综合判定仍在进行中（如逐题页当前题已答，后面还有未答题目），优先切往下一未答题。
+          if (assess.state === 'in_progress') {
+            const jumpTarget = (assess.nextUnansweredChip && !jumpedChips.has(assess.nextUnansweredChip))
+              ? assess.nextUnansweredChip
+              : findActionBtn(scope.doc, /^(下一题|下一页)$/);
+            if (jumpTarget && !jumpedChips.has(jumpTarget)) {
+              jumpedChips.add(jumpTarget);
+              status('当前题已答，切换下一未答题');
+              jumpTarget.scrollIntoView?.({ block: 'nearest' });
+              jumpTarget.click();
+              await sleep(600);
+              continue;
+            }
+          }
           if (shouldAdvance()) {
+            if (cur.total > 0 || assess.state === 'completed') rememberCompletedSelfTest(scope.course, scope.path, scope.doc);
             status(cur.total === 0 ? '本节暂无题目，自动跳至下一节' : '本节练习已完成，查找下一节');
             await sleep(450);
             advance(false, true);
@@ -974,14 +1458,19 @@
           if (running || practiceLoop) stop(prefs.autoSubmit ? '练习未完全自动提交，请人工核对' : 'AI 已预填练习，请核对后手动提交');
           return;
         }
-        // 逐题展示页面：如果存在可点的“下一题”按钮则继续答下一题
+        // 逐题展示页面：优先点击“下一题”或答题卡中剩余未答题继续作答
         await sleep(500);
-        const nextBtn = findActionBtn(scope.doc, /^下一题$/);
+        const afterAssess = assessSelfTestStatus(scope.doc);
+        const nextBtn = findActionBtn(scope.doc, /^(下一题|下一页)$/)
+          || (afterAssess.nextUnansweredChip && !jumpedChips.has(afterAssess.nextUnansweredChip) ? afterAssess.nextUnansweredChip : null);
         if (nextBtn) {
+          if (nextBtn === afterAssess.nextUnansweredChip) jumpedChips.add(nextBtn);
+          nextBtn.scrollIntoView?.({ block: 'nearest' });
           nextBtn.click();
           await sleep(600);
           continue;
         }
+        if (res.retryOk) rememberCompletedSelfTest(scope.course, scope.path, scope.doc);
         if (shouldAdvance()) {
           status('本节练习已提交，查找下一节');
           await sleep(800);
@@ -1174,6 +1663,7 @@
           <label><input type="checkbox" id="autoSubmit">预填后自动提交</label>
           <label><input type="checkbox" id="autoRetry">答错自动换项重试</label>
           <label><input type="checkbox" id="autoNext">答完自动下一节</label>
+          <label><input type="checkbox" id="practiceSkip">跳过已完成</label>
         </div>
         <div id="work" hidden>
           <div id="promptBlock">
@@ -1255,12 +1745,18 @@
     ui[key].onchange = () => {
       prefs[key] = key === 'speed' ? Number(ui[key].value) : ui[key].checked;
       putSetting('settings', prefs);
+      if (key === 'skip') ui.practiceSkip.checked = prefs.skip;
       if (key === 'autoQuiz') ui.playAutoSubmitWrap.hidden = !prefs.autoQuiz;
       if (key === 'autoSubmit') ui.playAutoSubmit.checked = prefs.autoSubmit;
       if (bound && key === 'speed') bound.speedTries = 0;
       if (running && bound && (key === 'speed' || key === 'mute')) applyMediaOptions(bound);
     };
   }
+  ui.practiceSkip.checked = prefs.skip;
+  ui.practiceSkip.onchange = () => {
+    prefs.skip = ui.skip.checked = ui.practiceSkip.checked;
+    putSetting('settings', prefs);
+  };
   ui.playAutoSubmitWrap.hidden = !prefs.autoQuiz;
   ui.playAutoSubmit.checked = prefs.autoSubmit;
   ui.playAutoSubmit.onchange = () => {
@@ -1347,13 +1843,20 @@
     ui.diagnose.setAttribute('aria-expanded', String(!ui.diagnosis.hidden));
     if (page && !ui.diagnosis.hidden) {
       const d = page.doc;
-      ui.diagnosis.textContent = [
-        '江畔 1.3.0', page.type, d === document ? '主页面' : '同源子页面',
-        '视频 ' + all(d, 'video').filter(shown).length, '目录项 ' + all(d, LEAF).filter(shown).length,
-        '当前项 ' + all(d, LEAF).filter(el => el.matches(ACTIVE) && shown(el)).length,
+      const leaves = all(d, LEAF).filter(shown);
+      const parts = [
+        '江畔 1.4.0', page.type, d === document ? '主页面' : '同源子页面',
+        '视频 ' + all(d, 'video').filter(shown).length,
+        '目录项 ' + leaves.length + '（视频 ' + leaves.filter(isVideo).length + '）',
+        '当前项 ' + leaves.filter(isActiveLeaf).length,
         '题目 ' + all(d, '.problem-common').filter(shown).length,
         '内嵌页 ' + all(document, 'iframe').filter(shown).length,
-      ].join(' · ');
+      ];
+      if (page.type === 'exercise') {
+        const a = assessSelfTestStatus(d);
+        parts.push('自测判定 ' + a.label + (a.evidence.length ? '（' + a.evidence.slice(0, 2).join('/') + '）' : ''));
+      }
+      ui.diagnosis.textContent = parts.join(' · ');
     }
   };
   // Vue 会复用路径、播放器或两者。切页时把旧媒体隔离到新源就绪，防止再次消费 ended。
@@ -1376,7 +1879,7 @@
     const arrivingPractice = firstSync && incoming && incoming.mode === 'practice' && Date.now() < incoming.until
       && next?.course === incoming.course && next.type === 'exercise' && incoming.path !== next.path;
     const arriving = firstSync && incoming && incoming.mode !== 'practice' && Date.now() < incoming.until && next?.course === incoming.course
-      && (next.type === 'video' || (prefs.autoQuiz && next.type === 'exercise')) && incoming.path !== next.path;
+      && (next.type === 'video' || next.type === 'list' || (prefs.autoQuiz && next.type === 'exercise')) && incoming.path !== next.path;
     firstSync = false;
     if (!next) {
       if (page) {
@@ -1392,13 +1895,14 @@
     }
 
     if (!samePage(next, page)) {
-      if (running && (next.course !== page?.course || (next.type !== 'video' && !(prefs.autoQuiz && next.type === 'exercise')))) stop('已停止连播');
+      if (running && (next.course !== page?.course || (next.type !== 'video' && !(prefs.autoQuiz && next.type === 'exercise') && !(next.type === 'list' && hasNav(next.doc))))) stop('已停止连播');
       if (practiceLoop && (next.course !== page?.course || next.type !== 'exercise')) practiceLoop = false;
       stale = running && bound ? bound : null;
       cancelChange();
       bind(null);
       clearBatch();
       page = next;
+      playedVideos = new WeakSet();
       autoSolvedPath = '';
       exerciseEnteredAt = Date.now();
       observer.disconnect();
@@ -1424,10 +1928,21 @@
     if (page.type === 'exercise') {
       const autoActive = practiceLoop || (running && prefs.autoQuiz);
       if (autoActive && !aiBusy && !change && autoSolvedPath !== page.path) {
-        if (all(page.doc, '.problem-common').some(shown)) {
+        const assess = assessSelfTestStatus(page.doc);
+        if (prefs.skip && assess.state === 'completed') {
+          if (assess.qTotal > 0 || Date.now() - exerciseEnteredAt >= 350) {
+            autoSolvedPath = page.path;
+            rememberCompletedSelfTest(page.course, page.path, page.doc);
+            const why = assess.evidence.length ? `（${assess.evidence.slice(0, 2).join('，')}）` : '';
+            status(`本节自测已完成${why}，自动跳至下一节`);
+            advance(false, true);
+          } else {
+            setTimeout(sync, 380);
+          }
+        } else if (assess.qTotal > 0 || assess.nextUnansweredChip || assess.hasNextQBtn) {
           autoSolvedPath = page.path;
           solvePractice({ auto: true });
-        } else if (isEmptyExercise(page.doc)) {
+        } else if (assess.state === 'empty') {
           if (Date.now() - exerciseEnteredAt >= 350) {
             autoSolvedPath = page.path;
             status('本节暂无题目，自动跳至下一节');
@@ -1445,6 +1960,7 @@
     }
     if (page.type === 'list') {
       put(ui.title, '从目录中首个符合条件的课程项开始');
+      if (running && !change) advance(true);
       return;
     }
     const doc = page.doc;
