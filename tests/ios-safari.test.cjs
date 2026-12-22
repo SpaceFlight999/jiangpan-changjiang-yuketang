@@ -171,7 +171,7 @@ test('模拟免费 Userscripts（仅异步 GM.*）：iPhone 默认收起胶囊�
 
   // 页面诊断显示 GM4 存储引擎
   await click(p, 'diagnose');
-  assert.match(await view(p, 'diagnosis').innerText(), /江畔 iOS 1\.4\.0 \(GM4\)/);
+  assert.match(await view(p, 'diagnosis').innerText(), /江畔 iOS 1\.5\.0 \(GM4\)/);
 
   // 保存 Gemini 配置并重载页面验证异步 GM.getValue 恢复
   await view(p, 'apiProvider').selectOption('gemini');
@@ -270,7 +270,7 @@ test('无 GM 存储时自动降级 localStorage 保存偏好与本课记忆', as
   const p = await iosFixture(t, exercise, `<form>${one}</form>`, { gmMode: 'none' });
   await click(p, 'mini');
   await click(p, 'diagnose');
-  assert.match(await view(p, 'diagnosis').innerText(), /江畔 iOS 1\.4\.0 \(LS\)/);
+  assert.match(await view(p, 'diagnosis').innerText(), /江畔 iOS 1\.5\.0 \(LS\)/);
   await click(p, 'read');
   await view(p, 'remember').check();
   await view(p, 'answers').fill('1B');
@@ -280,6 +280,49 @@ test('无 GM 存储时自动降级 localStorage 保存偏好与本课记忆', as
   await click(p, 'mini');
   await click(p, 'read');
   assert.match(await view(p, 'stats').innerText(), /记忆命中 1/);
+});
+
+test('iOS 自测判错绝不跳过，持续纠错至回答正确后才切往下一节', async t => {
+  const st1 = graph + '/self-test/401';
+  const st2 = graph + '/self-test/402';
+  const q1 = problem(1, '水的化学式是？', ['氧气', 'H<sub>2</sub>O', '二氧化碳']);
+  const body = catalog(row('i1', '自测', 'is-active') + row('i2', '自测'))
+    + `<main id="stage"><form>${q1}<div class="rain-btn" id="submit">提交</div></form></main>`;
+  const p = await iosFixture(t, st1, body, { gmMode: 'gm4' });
+  await p.evaluate(({ st2 }) => {
+    window.iosTries = [];
+    window.iosJumped = 0;
+    window.__mockGM = req => {
+      const msg = JSON.parse(req.data).messages[1].content;
+      if (msg.includes('已排除错误答案：A、C')) return { status: 200, body: { choices: [{ message: { content: '<ans>1B</ans>' } }] } };
+      if (msg.includes('已排除错误答案：A')) return { status: 200, body: { choices: [{ message: { content: '<ans>1C</ans>' } }] } };
+      return { status: 200, body: { choices: [{ message: { content: '<ans>1A</ans>' } }] } };
+    };
+    document.querySelector('#submit').onclick = () => {
+      const val = document.querySelector('#q1 input:checked')?.value;
+      window.iosTries.push(val);
+      const ok = val === '1';
+      document.querySelector('#q1 .problem-answer-result-card')?.remove();
+      document.querySelector('#q1').insertAdjacentHTML('beforeend',
+        `<div class="problem-answer-result-card"><span class="${ok ? 'problem-answer-result-card__answer--success' : 'problem-answer-result-card__answer--danger'}">${ok ? '回答正确' : '回答错误'}</span></div>`);
+    };
+    document.querySelector('[data-id="i2"]').onclick = () => {
+      window.iosJumped++;
+      document.querySelector('.is-active').classList.remove('is-active');
+      document.querySelector('[data-id="i2"]').classList.add('is-active');
+      history.pushState({}, '', st2);
+      document.querySelector('#stage').innerHTML = '<div class="el-empty"><p>暂无题目，请选择其它适合你的知识点</p></div>';
+    };
+  }, { st2 });
+  await click(p, 'mini');
+  await p.locator(panel + ' #apiBox summary').click();
+  await view(p, 'apiKey').fill('mock-ios-retry');
+  await click(p, 'apiSave');
+  await view(p, 'autoSubmit').check();
+  await click(p, 'aiSolve');
+  await until(p, '目录中没有后续待做的练习或自测', 16000);
+  assert.deepEqual(await p.evaluate(() => window.iosTries), ['0', '2', '1']);
+  assert.equal(await p.evaluate(() => window.iosJumped), 1);
 });
 
 test('iOS Safari 综合判定界面其他区域的自测完成状态，零模型调用跳过已完成自测并续做下一节', async t => {
@@ -314,4 +357,63 @@ test('iOS Safari 综合判定界面其他区域的自测完成状态，零模型
   await until(p, '目录中没有后续待做的练习或自测', 10000);
   assert.equal(await p.evaluate(() => window.iosApiCalls), 1);
   assert.equal(await p.evaluate(() => window.st2Done), 1);
+});
+
+test('iOS 三模式独立切换（混合/仅刷视频/仅做题）：仅刷视频零 API 干预，仅做题从视频页跳自测并持久化模式', async t => {
+  const v1 = graph + '/video/701';
+  const st1 = graph + '/self-test/702';
+  const body = catalog(row('iv1', '视频', 'is-active') + row('is1', '自测') + row('iv2', '视频'))
+    + `<main id="stage"><div class="learning-center-player"><video muted src="/fixture/1.webm" preload="auto"></video></div></main>`;
+  const p = await iosFixture(t, v1, body, { gmMode: 'gm4' });
+  await p.evaluate(({ st1, q1 }) => {
+    window.iosVideoPlays = 0;
+    window.iosIv2Clicks = 0;
+    window.iosQuizSolved = 0;
+    document.querySelector('video').addEventListener('play', () => window.iosVideoPlays++);
+    window.__mockGM = () => ({ status: 200, body: { choices: [{ message: { content: '<ans>1B</ans>' } }] } });
+    document.querySelector('[data-id="is1"]').onclick = () => {
+      document.querySelector('.is-active')?.classList.remove('is-active');
+      document.querySelector('[data-id="is1"]').classList.add('is-active');
+      history.pushState({}, '', st1);
+      document.querySelector('#stage').innerHTML = `<form>${q1}<div class="rain-btn" id="submit">提交</div></form>`;
+      document.querySelector('#stage #submit').onclick = () => {
+        window.iosQuizSolved++;
+        document.querySelector('.problem-common').insertAdjacentHTML('beforeend',
+          '<div class="problem-answer-result-card problem-answer-result-card__answer--success">回答正确</div>');
+      };
+    };
+    document.querySelector('[data-id="iv2"]').onclick = () => { window.iosIv2Clicks++; };
+  }, { st1, q1: problem(1, '水的化学式是？', ['氧气', 'H<sub>2</sub>O', '二氧化碳']) });
+
+  await click(p, 'mini');
+  // 1. 切到“仅刷视频”：隐藏 API 与刷题开关，窄屏无溢出
+  await click(p, 'modeVideo');
+  assert.equal(await view(p, 'apiBox').isVisible(), false);
+  assert.equal(await view(p, 'autoQuizWrap').isVisible(), false);
+  assert.match(await view(p, 'apiBadge').innerText(), /仅刷视频 · 本地零消耗/);
+  const noOverflow = await p.locator(panel).evaluate(host => {
+    const sec = host.shadowRoot.querySelector('section');
+    return sec.scrollWidth <= sec.clientWidth + 1;
+  });
+  assert.equal(noOverflow, true, 'iOS 390px 窄屏三模式栏不应横向溢出');
+
+  // 2. 切到“仅做题”：隐藏视频区，从视频页直接跳自测且绝不播视频
+  await click(p, 'modeQuiz');
+  assert.equal(await view(p, 'play').isVisible(), false);
+  assert.equal(await view(p, 'practice').isVisible(), true);
+  await p.locator(panel + ' #apiBox summary').click();
+  await view(p, 'apiKey').fill('mock-ios-quiz');
+  await click(p, 'apiSave');
+  await view(p, 'autoSubmit').check();
+  await click(p, 'aiSolve');
+  await until(p, '目录中没有后续待做的练习或自测', 12000);
+  assert.equal(await p.evaluate(() => window.iosVideoPlays), 0, 'iOS 仅做题绝不播放视频');
+  assert.equal(await p.evaluate(() => window.iosIv2Clicks), 0, 'iOS 仅做题跳过后续视频项');
+  assert.equal(await p.evaluate(() => window.iosQuizSolved), 1);
+
+  // 3. 重新打开视频页验证异步 GM4 持久化“仅做题”模式
+  await p.goto(origin + v1, { waitUntil: 'load' });
+  await click(p, 'mini');
+  assert.equal(await view(p, 'modeQuiz').getAttribute('aria-selected'), 'true');
+  assert.equal(await view(p, 'play').isVisible(), false);
 });

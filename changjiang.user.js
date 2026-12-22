@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         江畔 · 长江雨课堂连播与练习
 // @namespace    local.jiangpan.changjiang
-// @version      1.4.0
-// @description  网页视频播完按全目录连续读取所有视频，支持多区域综合判定自测完成状态、DeepSeek / Gemini API 连续自主答题、空自测自动跳过与答错重试。
+// @version      1.5.0
+// @description  支持「混合 / 仅刷视频 / 仅做题」三模式独立切换：仅刷视频零 API 干预，仅做题自动跳视频并严格零错误纠错，混合模式协同推进。
 // @match        https://changjiang.yuketang.cn/*
 // @noframes
 // @run-at       document-idle
@@ -98,12 +98,18 @@
     gemini: { url: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-3.8-flash', label: 'Gemini' },
     openai: { url: 'https://api.openai.com/v1', model: 'gpt-4o-mini', label: 'OpenAI 兼容' },
   };
-  const prefs = { speed: 0, mute: false, skip: true, autoQuiz: false, autoSubmit: false, deepThink: true, autoRetry: true, autoNext: true, ...getSetting('settings', {}) };
+  const prefs = { workMode: 'mixed', speed: 0, mute: false, skip: true, autoQuiz: false, autoSubmit: false, deepThink: true, autoRetry: true, autoNext: true, ...getSetting('settings', {}) };
+  if (!['mixed', 'video', 'quiz'].includes(prefs.workMode)) prefs.workMode = 'mixed';
+  const WORK_MODE_LABELS = { mixed: '混合模式', video: '仅刷视频', quiz: '仅做题' };
+  const isVideoOnly = () => prefs.workMode === 'video';
+  const isQuizOnly = () => prefs.workMode === 'quiz';
+  const canAutoQuiz = () => prefs.workMode === 'mixed' && prefs.autoQuiz;
   const apiCfg = { provider: 'deepseek', ...PRESETS.deepseek, key: '', ...getSetting('api', {}) };
   const apiReady = () => !!(apiCfg.url.trim() && apiCfg.model.trim() && apiCfg.key.trim());
   let page = null;
   let running = false;
   let practiceLoop = false;
+  let mismatchSkips = 0;
   let bound = null;
   let change = null;
   let batch = null;
@@ -209,7 +215,7 @@
     }
     return false;
   }
-  const isTargetLeaf = item => isVideo(item) || (prefs.autoQuiz && isExercise(item));
+  const isTargetLeaf = item => isVideo(item) || (canAutoQuiz() && isExercise(item));
   function selfTestKeys(course, path, item) {
     const keys = [];
     if (course && path) keys.push('p:' + course + ':' + path);
@@ -269,10 +275,10 @@
   const SIDEBAR_OPEN = '.learning-space-student .menu-nav-btn,.header-bar .catalogue,.nav-btn.icon-zhankai,.icon-zhankai1';
   const hasNav = doc => !!(visibleTrees(doc).length || visible(doc, SIDEBAR_OPEN)
     || visible(doc, '.learning-space-control-unit .control-right .unit-arrow.arrow-reverse:not(.is-disable),.header-bar .btn-next,.nav-footer .nav-next:not(.is-disabled)'));
-  function nextStep(doc, first, onlyExercise = false) {
+  function nextStep(doc, first, onlyExercise = false, wrapIfEmpty = false) {
     const filter = visible(doc, '.nav-search input,.study-content__container .search-input input');
     if (filter?.value.trim()) return { reason: '请清空目录搜索，再继续' };
-    const wantLeaf = el => onlyExercise ? isExercise(el) : isTargetLeaf(el);
+    const wantLeaf = el => onlyExercise ? isExercise(el) : (isVideoOnly() ? isVideo(el) : isTargetLeaf(el));
     const trees = visibleTrees(doc);
     if (!trees.length) {
       const show = visible(doc, SIDEBAR_OPEN);
@@ -317,13 +323,20 @@
           if (el.matches(EXPAND)) return { expand: el };
           if (el.matches(LEAF) && wantLeaf(el) && !(prefs.skip && completed(el, doc))) return { target: el };
         }
+        if (wrapIfEmpty && at > 0) {
+          for (const el of nodes.slice(0, at)) {
+            if (locked(el)) continue;
+            if (el.matches(EXPAND)) return { expand: el };
+            if (el.matches(LEAF) && wantLeaf(el) && !(prefs.skip && completed(el, doc))) return { target: el };
+          }
+        }
         const hasLaterLeaf = rest.some(el => el.matches(LEAF));
         if (!first && !hasLaterLeaf) {
           const nextUnit = visible(doc, '.nav-footer .nav-next:not(.is-disabled)')
             || visible(doc, '.learning-space-control-unit .control-right .unit-arrow.arrow-reverse,.header-bar .btn-next');
           if (nextUnit && !locked(nextUnit)) return { target: nextUnit };
         }
-        if (nodes.length) return { reason: onlyExercise ? '目录中没有后续待做的练习或自测' : prefs.autoQuiz ? '目录中没有后续可处理的课程项' : '目录中没有后续可播放的视频' };
+        if (nodes.length) return { reason: onlyExercise ? '目录中没有后续待做的练习或自测' : canAutoQuiz() ? '目录中没有后续可处理的课程项' : '目录中没有后续可播放的视频' };
       }
     }
     if (!first) {
@@ -371,6 +384,7 @@
   function stop(message, pause = false) {
     running = false;
     practiceLoop = false;
+    mismatchSkips = 0;
     cancelChange();
     if (bound && pause && !bound.video.paused) bound.video.pause();
     if (bound?.mutedByUs) applyMute(bound, false);
@@ -382,21 +396,22 @@
   function promptOpen(doc) {
     return visible(doc, '[role="dialog"][aria-modal="true"],.el-message-box,.el-dialog,.el-overlay-dialog,.v-modal,.problem-common');
   }
-  async function advance(first, fromExercise = false) {
+  async function advance(first, fromExercise = false, opts = {}) {
+    const fromMismatch = !!opts.fromMismatch;
     const activeLoop = running || (fromExercise && practiceLoop);
     if (!activeLoop || change || !page) return;
-    const onlyExercise = fromExercise && practiceLoop && !running;
+    const onlyExercise = isQuizOnly() || (fromExercise && practiceLoop && !running);
     const navDoc = visibleTrees(page.doc).length ? page.doc : document;
     const move = change = { page, media: bound, clicked: false };
     const start = position(navDoc);
     const valid = () => (running || (fromExercise && practiceLoop)) && move === change && samePage(move.page, currentPage())
-      && (first || fromExercise || (bound === move.media && bound?.video.ended && bound.src === sourceOf(bound.video)));
-    if (!first && !fromExercise) {
+      && (first || fromExercise || fromMismatch || (bound === move.media && bound?.video.ended && bound.src === sourceOf(bound.video)));
+    if (!first && !fromExercise && !fromMismatch) {
       if (bound?.video) playedVideos.add(bound.video);
       status('本节已播完，正在查找下一节');
       await sleep(1400); // 给网页本身的记录和自动切换留出时间。
     }
-    if (!first && !fromExercise && valid()) {
+    if (!first && !fromExercise && !fromMismatch && valid()) {
       // 同页内若有多个课程视频，按顺序连续播放完本页全部视频再切换目录。
       const nextSamePage = mainVideos(page.doc).find(v => v !== bound?.video && !playedVideos.has(v) && !v.ended);
       if (nextSamePage) {
@@ -410,7 +425,7 @@
     const opened = new Set();
     for (let i = 0; i < 120 && valid(); i++) {
       const doc = navDoc;
-      if (!first && !fromExercise) {
+      if (!first && !fromExercise && !fromMismatch) {
         // 有些课先切高亮，过几秒才替换 video.src。此时不要再点一次。
         const now = position(doc);
         if (moved(start, now) || moved(move.media.position, now)) {
@@ -419,11 +434,11 @@
           return;
         }
       }
-      if (!fromExercise && (promptOpen(doc) || (doc !== document && promptOpen(document)))) {
+      if (!fromExercise && !fromMismatch && (promptOpen(doc) || (doc !== document && promptOpen(document)))) {
         stop('请先处理页面提示，再继续连播');
         return;
       }
-      const step = nextStep(doc, first, onlyExercise);
+      const step = nextStep(doc, first, onlyExercise, fromMismatch);
       if (step.reason) {
         stop(step.reason);
         return;
@@ -518,7 +533,7 @@
   }
   async function playOnce() {
     const link = bound;
-    if (!running || change || !link || link.attempted) return;
+    if (!running || isQuizOnly() || change || !link || link.attempted) return;
     const v = link.video;
     if (v.ended) { advance(false); return; }
     if (!link.src && !v.readyState) { status('等待视频加载'); return; }
@@ -880,7 +895,7 @@
     .pop();
   async function clickSubmit(doc) {
     const docs = doc === document ? [document] : [doc, document];
-    const re = /^(提交|重新提交|提交答案|提交作业|确认提交|保存并提交|submit)$/i;
+    const re = /^(提交|重新提交|再次提交|提交本题|提交答案|提交作业|确认提交|保存并提交|submit)$/i;
     let btn = null;
     // Vue 在点选选项后可能异步解除 RainBtn 的 disabled 状态，短轮询等待按钮可用。
     for (let i = 0; i < 8 && !btn; i++) {
@@ -952,19 +967,72 @@
     .map(i => letters[i])
     .join('');
 
+  function isCorrectResult(doc, root) {
+    if (!root) return false;
+    if (root.querySelector('.problem-answer-result-card__answer--danger,.icon-cuowu,.icon-cu-cha,.icon--banduibancuo,.icon-yuanquancha,.icon-yuanquancha-mianzhuang,.icon-yuanquancha-mianzhuang1,.dot-danger,.problem-options__radio.danger,.problem-options__checkbox.danger')) return false;
+    if (root.querySelector('.problem-answer-result-card__answer--success,.icon-cu-xuanzhong,.icon-zhengque-mian,.dot-success')) return true;
+    const card = root.querySelector('.problem-answer-result-card');
+    if (card) {
+      const s = text(card);
+      if (/回答正确|答对了|恭喜|棒棒哒/.test(s) && !/回答错误|回答半对|答错了|作答错误|答案错误/.test(s)) return true;
+    }
+    return false;
+  }
+
   function isWrongResult(doc, root) {
-    if (root?.querySelector('.problem-answer-result-card__answer--success,.icon-cu-xuanzhong')) return false;
-    if (root?.querySelector('.problem-answer-result-card__answer--danger,.icon-cuowu,.icon-cu-cha,.icon--banduibancuo,.icon-yuanquancha-mianzhuang1')) return true;
+    if (root) {
+      if (isCorrectResult(doc, root)) return false;
+      if (root.querySelector('.problem-answer-result-card__answer--danger,.icon-cuowu,.icon-cu-cha,.icon--banduibancuo,.icon-yuanquancha,.icon-yuanquancha-mianzhuang,.icon-yuanquancha-mianzhuang1,.dot-danger,.problem-options__radio.danger,.problem-options__checkbox.danger')) return true;
+      const card = root.querySelector('.problem-answer-result-card');
+      if (card) {
+        const s = text(card);
+        if (/回答错误|回答半对|答错了|作答错误|答案错误|再试一次|别气馁/.test(s) && !/回答正确|答对了/.test(s)) return true;
+      }
+      const rt = text(root);
+      if (/回答错误|回答半对|答错了|作答错误|答案错误|再试一次/.test(rt) && !/回答正确|答对了/.test(rt)) return true;
+    }
+    // 仅检查不属于其它题目卡片的全局错误提示，避免一题正确掩盖另一题错误。
     const docs = doc === document ? [document] : [doc, document];
     for (const d of docs) {
-      for (const el of all(d, '.el-message--error,.rain-message,.problem-answer-result-card,.xt_video_player_alert,[role="alert"]').filter(shown)) {
+      for (const el of all(d, '.el-message--error,.rain-message,.xt_video_player_alert,[role="alert"]').filter(shown)) {
+        if (el.closest('#' + ID) || el.closest('.problem-common')) continue;
         const s = text(el);
-        if (/回答正确|答对了|恭喜|棒棒哒/.test(s)) return false;
-        if (/回答错误|回答半对|答错了|作答错误|答案错误|再试一次|别气馁/.test(s)) return true;
+        if (/回答错误|回答半对|答错了|作答错误|答案错误|再试一次|别气馁/.test(s) && !/回答正确|答对了/.test(s)) return true;
       }
     }
-    if (root && /回答错误|回答半对|答错了|作答错误|答案错误|再试一次/.test(text(root)) && !/回答正确|答对了/.test(text(root))) return true;
     return !!findActionBtn(doc, /^(重新作答|再试一次|重做)$/);
+  }
+
+  function isSubmittingBusy(doc) {
+    const docs = doc === document ? [document] : [doc, document];
+    for (const d of docs) {
+      if (visible(d, '.el-loading-mask,.rain-btn.loading,.is-loading')) return true;
+      if (findActionBtn(d, /^(正在提交|提交中)/)) return true;
+    }
+    return false;
+  }
+
+  async function waitForGrade(doc, entries, opts = {}) {
+    const start = Date.now();
+    const minWait = opts.immediate ? 0 : 520;
+    const maxIdleWait = 950;
+    const maxLoadingWait = 5000;
+    while (true) {
+      if (opts.guard && !opts.guard()) return { status: 'aborted', wrongEntries: [] };
+      const elapsed = Date.now() - start;
+      const loading = isSubmittingBusy(doc);
+      const wrongEntries = entries.filter(e => e.q.options.length && shown(e.root) && isWrongResult(doc, e.root));
+      const allCorrect = entries.length > 0 && entries.every(e => !shown(e.root) || isCorrectResult(doc, e.root));
+      if (elapsed >= minWait && !loading) {
+        if (wrongEntries.length) return { status: 'wrong', wrongEntries };
+        if (allCorrect) return { status: 'correct', wrongEntries: [] };
+        if (elapsed >= maxIdleWait) return { status: 'no_error', wrongEntries: [] };
+      }
+      if (elapsed >= maxLoadingWait) {
+        return { status: wrongEntries.length ? 'wrong' : (allCorrect ? 'correct' : 'no_error'), wrongEntries };
+      }
+      await sleep(160);
+    }
   }
 
   function nextUntriedFallback(q, triedSet) {
@@ -1017,30 +1085,37 @@
   }
 
   async function retryWrongOnDoc(doc, entries, opts = {}) {
-    if (!prefs.autoRetry || !entries.length) return { ok: true, retried: 0 };
+    if (!entries.length) return { ok: true, retried: 0 };
     const triedByKey = new Map();
     for (const e of entries) {
       if (!e.q.options.length) continue;
       if (!triedByKey.has(e.q.key)) triedByKey.set(e.q.key, new Set());
-      triedByKey.get(e.q.key).add(displayCombo(e.q, e.values));
+      if (e.values?.length) triedByKey.get(e.q.key).add(displayCombo(e.q, e.values));
+      // 若进入时网页已有选中项（已判错状态），也计入已排除集合，避免重复提交同一个错误答案。
+      const curIdx = e.q.options.map((el, i) => chosen(el) ? i : -1).filter(i => i >= 0);
+      if (curIdx.length) triedByKey.get(e.q.key).add(curIdx.map(i => letters[i]).join(''));
     }
     let retried = 0;
-    for (let attempt = 0; attempt < 5; attempt++) {
-      await sleep(600);
-      if (opts.guard && !opts.guard()) return { ok: false, retried };
-      const wrongEntries = entries.filter(e => e.q.options.length && shown(e.root) && isWrongResult(doc, e.root));
-      if (!wrongEntries.length) return { ok: true, retried };
+    const maxAttempts = 32;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const grade = await waitForGrade(doc, entries, {
+        guard: opts.guard,
+        immediate: attempt === 0 && !!opts.alreadySubmitted,
+      });
+      if (grade.status === 'aborted') return { ok: false, retried };
+      if (!grade.wrongEntries.length) return { ok: true, retried, verified: grade.status === 'correct' };
+      if (!prefs.autoRetry) return { ok: false, retried };
       const retryBtn = findActionBtn(doc, /^(重新作答|再试一次|重做)$/);
       if (retryBtn) {
         retryBtn.click();
         await sleep(320);
       }
       let changed = 0;
-      for (const e of wrongEntries) {
+      for (const e of grade.wrongEntries) {
         const fresh = shown(e.root) && inspect(e.root, { allowRetry: true });
         if (!fresh || fresh === 'done' || fresh.key !== e.q.key) continue;
         const triedSet = triedByKey.get(e.q.key) || new Set();
-        status(`第 ${attempt + 1} 次判错，自动换选另一项…`);
+        status(`第 ${attempt + 1} 次判错，持续纠错换选中…`);
         const alt = await pickAlternative(fresh, triedSet);
         if (!alt) continue;
         if (!(await fillQuestion(fresh, alt, { replace: true }))) continue;
@@ -1055,9 +1130,8 @@
       const resubmitted = await clickSubmit(doc);
       if (!resubmitted) return { ok: false, retried };
     }
-    await sleep(500);
-    const stillWrong = entries.some(e => e.q.options.length && shown(e.root) && isWrongResult(doc, e.root));
-    return { ok: !stillWrong, retried };
+    const finalGrade = await waitForGrade(doc, entries, { guard: opts.guard });
+    return { ok: finalGrade.status !== 'aborted' && !finalGrade.wrongEntries.length, retried };
   }
 
   async function fillPractice(opts = {}) {
@@ -1159,10 +1233,10 @@
     for (const el of all(scopeDoc, '.problem-common').filter(shown)) {
       qTotal++;
       const cardText = text(el.querySelector('.problem-answer-result-card'));
-      if (el.querySelector('.problem-answer-result-card__answer--danger,.icon-cuowu,.icon-cu-cha,.icon--banduibancuo,.icon-yuanquancha,.icon-yuanquancha-mianzhuang')
+      if (el.querySelector('.problem-answer-result-card__answer--danger,.icon-cuowu,.icon-cu-cha,.icon--banduibancuo,.icon-yuanquancha,.icon-yuanquancha-mianzhuang,.icon-yuanquancha-mianzhuang1,.dot-danger,.problem-options__radio.danger,.problem-options__checkbox.danger')
         || (/回答错误|回答半对|答错了|作答错误|答案错误/.test(cardText) && !/回答正确|答对了/.test(cardText))) {
         qWrong++;
-      } else if (el.querySelector('.problem-answer-result-card__answer--success,.icon-cu-xuanzhong,.icon-zhengque-mian')
+      } else if (el.querySelector('.problem-answer-result-card__answer--success,.icon-cu-xuanzhong,.icon-zhengque-mian,.dot-success')
         || /回答正确|答对了/.test(cardText)) {
         qCorrect++;
       }
@@ -1174,7 +1248,7 @@
 
     let posScore = 0, negScore = 0;
     let sheetTotal = 0, sheetDone = 0, sheetWrong = 0, sheetTodo = 0, ratioDone = 0;
-    let nextUnansweredChip = null;
+    let nextUnansweredChip = null, nextWrongChip = null;
     const evidence = [];
     const seen = new Set();
     const addPos = (key, pts, label) => {
@@ -1244,7 +1318,7 @@
         if (chips.length < 2 || chips.length < sheetTotal) continue;
         sheetTotal = chips.length;
         sheetDone = sheetWrong = sheetTodo = 0;
-        nextUnansweredChip = null;
+        nextUnansweredChip = nextWrongChip = null;
         for (const chip of chips) {
           const holder = chip.closest('li,button,a,[class*="item"],[class*="chip"],[class*="dot"],[class*="step"]') || chip;
           const tk = iconTokens(holder) + ' ' + (holder.getAttribute('data-status') || '').toLowerCase();
@@ -1254,6 +1328,7 @@
             || /(?:^|[\s#_-])(done|is-done|finished|is-finished|completed|is-completed|answered|is-answered|correct|is-correct|right|is-right|success|is-success|pass|passed|mastered|checked|submitted|yidati|yiwancheng|zhengque)(?:$|[\s"'])/i.test(tk));
           if (isChipWrong) {
             sheetWrong++;
+            if (!nextWrongChip && !holder.matches(ACTIVE) && !locked(holder)) nextWrongChip = holder;
             if (!nextUnansweredChip && !holder.matches(ACTIVE) && !locked(holder)) nextUnansweredChip = holder;
           } else if (isChipDone) {
             sheetDone++;
@@ -1389,12 +1464,12 @@
       posScore, negScore, evidence,
       qTotal, qDone, qTodo, qManual, qWrong, qCorrect,
       sheetTotal, sheetDone, sheetWrong, sheetTodo,
-      nextUnansweredChip, hasNextQBtn, hasStartBtn, hasSubmitBtn, hasRedoBtn, empty,
+      nextUnansweredChip, nextWrongChip, hasNextQBtn, hasStartBtn, hasSubmitBtn, hasRedoBtn, empty,
     };
   }
 
   async function solvePractice(opts = {}) {
-    if (aiBusy) return;
+    if (aiBusy || isVideoOnly()) return;
     aiBusy = true;
     const shouldAdvance = () => (opts.auto || practiceLoop || running) && hasNav(document);
     const jumpedChips = new Set();
@@ -1424,7 +1499,48 @@
             if (running || practiceLoop) stop('练习含需手动处理的题目，已暂停连续答题');
             return;
           }
-          // 若综合判定仍在进行中（如逐题页当前题已答，后面还有未答题目），优先切往下一未答题。
+          // 页面上已有判错题（例如上次答错后留下的错题）：主动持续纠错直到正确，绝不直接跳过！
+          if (assess.qWrong > 0) {
+            const wrongRoots = all(scope.doc, '.problem-common').filter(el => shown(el) && isWrongResult(scope.doc, el));
+            const existingWrongEntries = [];
+            for (const root of wrongRoots) {
+              const q = inspect(root, { allowRetry: true });
+              if (q && q !== 'done' && q.options.length) existingWrongEntries.push({ group: q, q, root, values: [] });
+            }
+            if (existingWrongEntries.length && prefs.autoSubmit && prefs.autoRetry) {
+              const fixRes = await retryWrongOnDoc(scope.doc, existingWrongEntries, {
+                guard: () => samePage(scope, currentPage()),
+                alreadySubmitted: true,
+              });
+              if (!samePage(scope, currentPage())) return;
+              if (fixRes.ok) {
+                ui.note.textContent = `已有错题已自动纠正通过（重试 ${fixRes.retried} 次）。`;
+                status('错题已纠正通过');
+                await sleep(400);
+                continue;
+              }
+            }
+            ui.note.textContent = '当前题目存在判错且无法继续自动纠正，已停止跳转，请人工核对。';
+            if (running || practiceLoop) stop('当前题仍有错未纠正，已停止跳转');
+            else status('当前题仍有错未纠正');
+            return;
+          }
+          // 答题卡里还有其它错题或未答题：优先切往错题/未答题继续纠正或作答，绝不跳到下一节。
+          if (assess.sheetWrong > 0) {
+            const wrongChip = assess.nextWrongChip;
+            if (wrongChip && !jumpedChips.has(wrongChip)) {
+              jumpedChips.add(wrongChip);
+              status('检测到答题卡仍有错题，切回纠错');
+              wrongChip.scrollIntoView?.({ block: 'nearest' });
+              wrongChip.click();
+              await sleep(600);
+              continue;
+            }
+            ui.note.textContent = '答题卡仍显示错题未纠正，已停止跳转，请人工核对。';
+            if (running || practiceLoop) stop('答题卡仍有错题，已停止跳转');
+            else status('答题卡仍有错题');
+            return;
+          }
           if (assess.state === 'in_progress') {
             const jumpTarget = (assess.nextUnansweredChip && !jumpedChips.has(assess.nextUnansweredChip))
               ? assess.nextUnansweredChip
@@ -1440,7 +1556,7 @@
           }
           if (shouldAdvance()) {
             if (cur.total > 0 || assess.state === 'completed') rememberCompletedSelfTest(scope.course, scope.path, scope.doc);
-            status(cur.total === 0 ? '本节暂无题目，自动跳至下一节' : '本节练习已完成，查找下一节');
+            status(cur.total === 0 ? '本节暂无题目，自动跳至下一节' : '本节练习已全部正确完成，查找下一节');
             await sleep(450);
             advance(false, true);
           }
@@ -1458,9 +1574,33 @@
           if (running || practiceLoop) stop(prefs.autoSubmit ? '练习未完全自动提交，请人工核对' : 'AI 已预填练习，请核对后手动提交');
           return;
         }
-        // 逐题展示页面：优先点击“下一题”或答题卡中剩余未答题继续作答
-        await sleep(500);
+        // 核心校验：提交成功 ≠ 可以跳转！只要仍有判错且未能纠错通过，坚决禁止跳转。
+        if (!res.retryOk) {
+          if (running || practiceLoop) stop('存在判错题未能自动纠正通过，已停止跳转，请核对');
+          return;
+        }
+        await sleep(350);
         const afterAssess = assessSelfTestStatus(scope.doc);
+        if (afterAssess.qWrong > 0) {
+          // 再次兜底尝试纠正页面仍可见的错题
+          continue;
+        }
+        if (afterAssess.sheetWrong > 0) {
+          const wrongChip = afterAssess.nextWrongChip;
+          if (wrongChip && !jumpedChips.has(wrongChip)) {
+            jumpedChips.add(wrongChip);
+            status('答题卡仍有错题，切回纠错');
+            wrongChip.scrollIntoView?.({ block: 'nearest' });
+            wrongChip.click();
+            await sleep(600);
+            continue;
+          }
+          ui.note.textContent = '答题卡仍有错题未纠正，已停止跳转，请核对。';
+          if (running || practiceLoop) stop('答题卡仍有错题，已停止跳转');
+          else status('答题卡仍有错题');
+          return;
+        }
+        // 确认本页无错误后，再切往逐题页“下一题”或下一未答题
         const nextBtn = findActionBtn(scope.doc, /^(下一题|下一页)$/)
           || (afterAssess.nextUnansweredChip && !jumpedChips.has(afterAssess.nextUnansweredChip) ? afterAssess.nextUnansweredChip : null);
         if (nextBtn) {
@@ -1470,9 +1610,9 @@
           await sleep(600);
           continue;
         }
-        if (res.retryOk) rememberCompletedSelfTest(scope.course, scope.path, scope.doc);
+        rememberCompletedSelfTest(scope.course, scope.path, scope.doc);
         if (shouldAdvance()) {
-          status('本节练习已提交，查找下一节');
+          status('本节练习无误通过，查找下一节');
           await sleep(800);
           advance(false, true);
         }
@@ -1489,7 +1629,7 @@
   }
 
   async function solveVideoPopup(doc) {
-    if (aiBusy || !page || page.type !== 'video') return;
+    if (aiBusy || !canAutoQuiz() || !page || page.type !== 'video') return;
     aiBusy = true;
     const scope = page;
     try {
@@ -1549,7 +1689,13 @@
         return;
       }
       const submitted = await clickSubmit(doc);
-      if (submitted) await retryWrongOnDoc(doc, filledEntries, { guard: () => running && samePage(scope, currentPage()) });
+      if (submitted) {
+        const retryRes = await retryWrongOnDoc(doc, filledEntries, { guard: () => running && samePage(scope, currentPage()) });
+        if (!retryRes.ok) {
+          stop('随堂题判错且未能自动纠正通过，请手动核对');
+          return;
+        }
+      }
       await sleep(500);
       const resume = findActionBtn(doc, /^(继续播放|继续观看|继续|关闭)$/);
       if (resume) resume.click();
@@ -1590,7 +1736,11 @@
     strong{font-size:17px;letter-spacing:1px}header span{font-size:13px;color:var(--muted);margin-right:auto}
     #fold{border:0;background:transparent;min-width:40px;padding:0;line-height:1}#fold:hover{background:var(--soft)}
     #fold svg{vertical-align:middle;color:var(--muted)}
-    .inside{padding:16px 18px 12px}#status{font-weight:650;font-size:16px;overflow-wrap:anywhere}
+    .inside{padding:14px 18px 12px}#status{font-weight:650;font-size:16px;overflow-wrap:anywhere}
+    .modes{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:3px;margin:0 0 12px;background:var(--soft);border:1px solid var(--line);border-radius:10px}
+    .modes button{min-height:32px;padding:0 6px;border:0;border-radius:7px;background:transparent;font-size:12px;font-weight:600;color:var(--muted)}
+    .modes button:hover{background:var(--paper);color:var(--ink)}
+    .modes button[aria-selected="true"]{background:var(--accent);color:#fff;box-shadow:0 1px 3px #0e312524}
     #status::before{display:inline-block;content:"";height:8px;width:8px;border-radius:100%;background:var(--edge);margin:0 9px 2px 0}
     :host([data-on]) #status::before{background:#0ca879}
     #title{margin:5px 0;color:var(--muted);overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
@@ -1621,20 +1771,25 @@
     footer{padding:0 18px 8px;gap:4px;border-top:1px solid var(--line)}
     #diagnose{padding:0 4px;min-height:32px;font-size:12px;font-weight:400;color:var(--muted);border:none}
     #diagnosis{padding:0 18px 10px;word-break:break-word;user-select:text}
-    @media (pointer:coarse),(max-width:480px){button,label,select,#fold,#diagnose,#forget,#copy{min-height:44px}textarea{font-size:16px}}
+    @media (pointer:coarse),(max-width:480px){button,label,select,#fold,#diagnose,#forget,#copy{min-height:44px}.modes button{min-height:40px;font-size:13px}textarea{font-size:16px}}
     @media (prefers-reduced-motion:reduce){button{transition:none}}
     @media (prefers-color-scheme:dark){
       :host{color-scheme:dark;--paper:#162723;--line:#31483f;--ink:#f0f8f5;--muted:#b6ccc5;--accent:#83e5be;
         --track:#34594d;--soft:#253f37;--warn:#ffbc84;--edge:#799589;--ring:#9fecce;--hover:#a0f2d0}
-      .primary{color:#0c352b}svg[viewBox="0 0 32 32"]{color:#086e57}
+      .primary,.modes button[aria-selected="true"]{color:#0c352b}svg[viewBox="0 0 32 32"]{color:#086e57}
     }
   </style>
   <button id="mini" aria-label="展开江畔面板" hidden>${logo}<span id="miniText">江畔</span></button>
   <section aria-label="长江雨课堂学习助手">
-    <header>${logo}<strong>江畔</strong><span id="mode">课程连播</span>
+    <header>${logo}<strong>江畔</strong><span id="mode">混合模式</span>
       <button id="fold" aria-label="收起面板" title="收起面板 (Esc)"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
     </header>
     <div class="inside">
+      <div class="modes" role="tablist" aria-label="工作模式">
+        <button type="button" role="tab" id="modeMixed" data-mode="mixed" aria-selected="true">混合</button>
+        <button type="button" role="tab" id="modeVideo" data-mode="video" aria-selected="false">仅刷视频</button>
+        <button type="button" role="tab" id="modeQuiz" data-mode="quiz" aria-selected="false">仅做题</button>
+      </div>
       <div id="status" role="status" aria-live="polite"></div>
       <div id="play">
         <div id="title"></div>
@@ -1651,7 +1806,7 @@
         <div class="row checks">
           <label><input type="checkbox" id="skip">跳过已完成</label>
           <label><input type="checkbox" id="mute">静音播放</label>
-          <label><input type="checkbox" id="autoQuiz">连播自动答题</label>
+          <label id="autoQuizWrap"><input type="checkbox" id="autoQuiz">连播自动答题</label>
           <label id="playAutoSubmitWrap" hidden><input type="checkbox" id="playAutoSubmit">并自动提交</label>
         </div>
       </div>
@@ -1709,10 +1864,10 @@
   }
   function status(message) {
     put(ui.status, message);
-    put(ui.toggle, running ? '暂停连播' : '开始连播');
-    put(ui.aiSolve, practiceLoop ? '停止连续答题' : 'AI 自主答题');
+    put(ui.toggle, running ? '暂停连播' : isVideoOnly() ? '开始仅刷视频' : '开始连播');
+    put(ui.aiSolve, practiceLoop ? '停止连续答题' : (page && page.type !== 'exercise' ? '从目录开始做题' : 'AI 自主答题'));
     host.toggleAttribute('data-on', running || practiceLoop);
-    put(ui.miniText, running ? '连播中' : practiceLoop ? '答题中' : page?.type === 'exercise' ? '练习' : '江畔');
+    put(ui.miniText, running ? '连播中' : practiceLoop ? '答题中' : isVideoOnly() ? '仅视频' : isQuizOnly() ? '仅做题' : page?.type === 'exercise' ? '练习' : '江畔');
   }
   function formatTime(seconds) {
     if (!Number.isFinite(seconds)) return '--:--';
@@ -1764,9 +1919,52 @@
     putSetting('settings', prefs);
   };
   function refreshApiBadge() {
+    if (isVideoOnly()) { put(ui.apiBadge, '仅刷视频 · 本地零消耗'); return; }
     const label = PRESETS[apiCfg.provider]?.label || '自定义';
-    put(ui.apiBadge, apiReady() ? '本地运行 · 已配置 ' + label : '本地运行 · 未配置模型');
+    const prefix = isQuizOnly() ? '仅做题' : '本地运行';
+    put(ui.apiBadge, apiReady() ? prefix + ' · 已配置 ' + label : prefix + ' · 未配置模型');
   }
+  function renderWorkMode() {
+    for (const [mode, btn] of [['mixed', ui.modeMixed], ['video', ui.modeVideo], ['quiz', ui.modeQuiz]]) {
+      btn.setAttribute('aria-selected', String(prefs.workMode === mode));
+    }
+    const showPractice = isQuizOnly() || (!isVideoOnly() && page?.type === 'exercise');
+    ui.play.hidden = showPractice;
+    ui.practice.hidden = !showPractice;
+    ui.apiBox.hidden = isVideoOnly();
+    ui.autoQuizWrap.hidden = isVideoOnly();
+    ui.playAutoSubmitWrap.hidden = isVideoOnly() || !prefs.autoQuiz;
+    put(ui.mode, isVideoOnly() ? '仅刷视频' : isQuizOnly() ? '仅做题' : (page?.type === 'exercise' ? '混合 · 练习' : '混合 · 连播'));
+    put(ui.toggle, running ? '暂停连播' : isVideoOnly() ? '开始仅刷视频' : '开始连播');
+    put(ui.aiSolve, practiceLoop ? '停止连续答题' : (page && page.type !== 'exercise' ? '从目录开始做题' : 'AI 自主答题'));
+    if (page) {
+      ui.forget.hidden = !showPractice || !Object.keys(getSetting(memoryKey(page.course), {})).length;
+      if (showPractice && page.type !== 'exercise' && !batch) {
+        put(ui.stats, '当前页为视频/目录页，点击上方「从目录开始做题」将跳过视频，自动连续作答练习与自测。');
+      } else if (!showPractice && page.type !== 'video') {
+        ui.timeline.hidden = true;
+        put(ui.title, isVideoOnly() ? '仅刷视频模式：从目录自动查找并播放视频' : '从目录中首个符合条件的课程项开始');
+      }
+    }
+    refreshApiBadge();
+  }
+  function setWorkMode(nextMode) {
+    if (!['mixed', 'video', 'quiz'].includes(nextMode) || prefs.workMode === nextMode) return;
+    if (nextMode === 'video' && practiceLoop) stop('已切换至仅刷视频模式');
+    if (nextMode === 'quiz' && running) stop('已切换至仅做题模式', true);
+    prefs.workMode = nextMode;
+    putSetting('settings', prefs);
+    renderWorkMode();
+    if (!running && !practiceLoop && page) {
+      status(isVideoOnly() ? (page.type === 'video' ? '准备仅刷视频' : '从目录查找视频')
+        : isQuizOnly() ? (page.type === 'exercise' ? '准备仅做题' : '从目录查找练习/自测')
+        : page.type === 'exercise' ? '整理本页练习' : page.type === 'list' ? '从目录中选择视频' : '准备连播');
+    }
+    schedule();
+  }
+  ui.modeMixed.onclick = () => setWorkMode('mixed');
+  ui.modeVideo.onclick = () => setWorkMode('video');
+  ui.modeQuiz.onclick = () => setWorkMode('quiz');
   function saveApiConfig(silent = false) {
     apiCfg.provider = ui.apiProvider.value;
     apiCfg.url = ui.apiUrl.value.trim();
@@ -1780,7 +1978,7 @@
   ui.apiUrl.value = apiCfg.url;
   ui.apiModel.value = apiCfg.model;
   ui.apiKey.value = apiCfg.key;
-  refreshApiBadge();
+  renderWorkMode();
   ui.apiProvider.onchange = () => {
     const prev = PRESETS[apiCfg.provider];
     const next = PRESETS[ui.apiProvider.value];
@@ -1808,7 +2006,15 @@
   ui.aiSolve.onclick = () => {
     if (practiceLoop) { stop('已停止连续答题'); return; }
     sync();
-    if (!page || page.type !== 'exercise') return;
+    if (!page || isVideoOnly()) return;
+    if (page.type !== 'exercise') {
+      if (!isQuizOnly()) return;
+      practiceLoop = true;
+      mismatchSkips = 0;
+      status('仅做题：正在从目录查找练习/自测');
+      advance(page.type === 'list', true, { fromMismatch: page.type !== 'list' });
+      return;
+    }
     if (prefs.autoNext && hasNav(document)) {
       practiceLoop = true;
       put(ui.aiSolve, '停止连续答题');
@@ -1816,10 +2022,16 @@
     autoSolvedPath = page.path;
     solvePractice({ auto: practiceLoop });
   };
-  ui.read.onclick = () => readPractice().catch(() => {
-    ui.read.disabled = false;
-    ui.note.textContent = '读取遇到异常，请重新读取或查看页面诊断';
-  });
+  ui.read.onclick = () => {
+    if (page && page.type !== 'exercise') {
+      ui.note.textContent = '当前页不是练习或自测页，请点上方「从目录开始做题」自动进入，或手动打开自测页。';
+      return;
+    }
+    readPractice().catch(() => {
+      ui.read.disabled = false;
+      ui.note.textContent = '读取遇到异常，请重新读取或查看页面诊断';
+    });
+  };
   ui.copy.onclick = async () => {
     try {
       await navigator.clipboard.writeText(ui.prompt.value);
@@ -1845,7 +2057,7 @@
       const d = page.doc;
       const leaves = all(d, LEAF).filter(shown);
       const parts = [
-        '江畔 1.4.0', page.type, d === document ? '主页面' : '同源子页面',
+        '江畔 1.5.0', WORK_MODE_LABELS[prefs.workMode], page.type, d === document ? '主页面' : '同源子页面',
         '视频 ' + all(d, 'video').filter(shown).length,
         '目录项 ' + leaves.length + '（视频 ' + leaves.filter(isVideo).length + '）',
         '当前项 ' + leaves.filter(isActiveLeaf).length,
@@ -1876,10 +2088,10 @@
     clearTimeout(queued);
     queued = 0;
     const next = currentPage();
-    const arrivingPractice = firstSync && incoming && incoming.mode === 'practice' && Date.now() < incoming.until
-      && next?.course === incoming.course && next.type === 'exercise' && incoming.path !== next.path;
-    const arriving = firstSync && incoming && incoming.mode !== 'practice' && Date.now() < incoming.until && next?.course === incoming.course
-      && (next.type === 'video' || next.type === 'list' || (prefs.autoQuiz && next.type === 'exercise')) && incoming.path !== next.path;
+    const arrivingPractice = firstSync && incoming && incoming.mode === 'practice' && !isVideoOnly() && Date.now() < incoming.until
+      && next?.course === incoming.course && (next.type === 'exercise' || (isQuizOnly() && hasNav(next.doc))) && incoming.path !== next.path;
+    const arriving = firstSync && incoming && incoming.mode !== 'practice' && !isQuizOnly() && Date.now() < incoming.until && next?.course === incoming.course
+      && (next.type === 'video' || next.type === 'list' || (canAutoQuiz() && next.type === 'exercise') || (isVideoOnly() && hasNav(next.doc))) && incoming.path !== next.path;
     firstSync = false;
     if (!next) {
       if (page) {
@@ -1895,8 +2107,9 @@
     }
 
     if (!samePage(next, page)) {
-      if (running && (next.course !== page?.course || (next.type !== 'video' && !(prefs.autoQuiz && next.type === 'exercise') && !(next.type === 'list' && hasNav(next.doc))))) stop('已停止连播');
-      if (practiceLoop && (next.course !== page?.course || next.type !== 'exercise')) practiceLoop = false;
+      if (running && (isQuizOnly() || next.course !== page?.course
+        || (next.type !== 'video' && !(canAutoQuiz() && next.type === 'exercise') && !(isVideoOnly() && hasNav(next.doc)) && !(next.type === 'list' && hasNav(next.doc))))) stop('已停止连播');
+      if (practiceLoop && (isVideoOnly() || next.course !== page?.course || (next.type !== 'exercise' && !(isQuizOnly() && hasNav(next.doc))))) practiceLoop = false;
       stale = running && bound ? bound : null;
       cancelChange();
       bind(null);
@@ -1911,22 +2124,35 @@
       host.hidden = false;
       ui.diagnosis.hidden = true;
       ui.diagnose.setAttribute('aria-expanded', 'false');
-      const practice = page.type === 'exercise';
-      ui.play.hidden = practice;
-      ui.practice.hidden = !practice;
-      ui.mode.textContent = practice ? '文字练习' : '课程连播';
       ui.read.textContent = '读取本页练习';
-      ui.forget.hidden = !practice || !Object.keys(getSetting(memoryKey(page.course), {})).length;
       if (arriving) running = true;
       if (arrivingPractice) practiceLoop = true;
+      renderWorkMode();
       until = Date.now() + 20000;
-      const autoActive = practiceLoop || (running && prefs.autoQuiz);
-      status(practice ? (autoActive ? '正在自动处理本页练习' : '整理本页练习')
+      const autoActive = !isVideoOnly() && (practiceLoop || (running && canAutoQuiz()));
+      status(isVideoOnly()
+        ? (page.type === 'video' ? (running ? '正在切换视频' : '准备仅刷视频') : running ? '仅刷视频：跳过非视频页' : '从目录查找视频')
+        : isQuizOnly()
+        ? (page.type === 'exercise' ? (autoActive ? '正在自动处理本页练习' : '准备仅做题') : practiceLoop ? '仅做题：跳过非练习页' : '从目录查找练习/自测')
+        : page.type === 'exercise' ? (autoActive ? '正在自动处理本页练习' : '整理本页练习')
         : page.type === 'list' ? '从目录中选择视频' : running ? '正在切换视频' : '准备连播');
     }
     if (change?.deadline && Date.now() >= change.deadline) stop('未检测到切换，请查看新标签页或手动选节');
     if (page.type === 'exercise') {
-      const autoActive = practiceLoop || (running && prefs.autoQuiz);
+      if (isVideoOnly()) {
+        if (running && !change) {
+          if (hasNav(document) && mismatchSkips < 20) {
+            mismatchSkips++;
+            status('仅刷视频：跳过练习页，查找下一视频');
+            advance(false, false, { fromMismatch: true });
+          } else {
+            stop('仅刷视频模式不处理练习页');
+          }
+        }
+        return;
+      }
+      mismatchSkips = 0;
+      const autoActive = practiceLoop || (running && canAutoQuiz());
       if (autoActive && !aiBusy && !change && autoSolvedPath !== page.path) {
         const assess = assessSelfTestStatus(page.doc);
         if (prefs.skip && assess.state === 'completed') {
@@ -1959,10 +2185,27 @@
       return;
     }
     if (page.type === 'list') {
-      put(ui.title, '从目录中首个符合条件的课程项开始');
+      if (isQuizOnly()) {
+        if (practiceLoop && !change) advance(true, true);
+        return;
+      }
+      put(ui.title, isVideoOnly() ? '仅刷视频模式：从目录自动查找并播放视频' : '从目录中首个符合条件的课程项开始');
       if (running && !change) advance(true);
       return;
     }
+    if (isQuizOnly()) {
+      if (practiceLoop && !change) {
+        if (hasNav(document) && mismatchSkips < 20) {
+          mismatchSkips++;
+          status('仅做题：跳过视频页，查找下一练习');
+          advance(false, true, { fromMismatch: true });
+        } else {
+          stop('仅做题模式不播放视频');
+        }
+      }
+      return;
+    }
+    mismatchSkips = 0;
     const doc = page.doc;
     const v = mainVideo(doc);
     const title = mediaTitle(doc);
@@ -1974,7 +2217,7 @@
     if (v) stale = null;
     if (change?.media && v && (change.media.video !== v || change.media.src !== sourceOf(v))) cancelChange();
     bind(v);
-    if (running && !change && prefs.autoQuiz && !aiBusy
+    if (running && !change && canAutoQuiz() && !aiBusy
       && all(doc, '.problem-common').some(el => shown(el) && inspect(el) !== 'done')) {
       solveVideoPopup(doc);
       return;
@@ -1988,11 +2231,13 @@
   ui.toggle.onclick = () => {
     if (running) { stop('已暂停连播', true); return; }
     sync();
-    if (!page || page.type === 'exercise') return;
+    if (!page || isQuizOnly() || (page.type === 'exercise' && !isVideoOnly())) return;
     running = true;
+    mismatchSkips = 0;
     until = Date.now() + 20000;
+    if (page.type === 'list') { status('正在从目录查找视频'); advance(true); return; }
+    if (page.type === 'exercise') { status('仅刷视频：正在从目录查找视频'); advance(false, false, { fromMismatch: true }); return; }
     status('等待视频加载');
-    if (page.type === 'list') { advance(true); return; }
     if (bound) {
       bound.attempted = false;
       bound.speedTries = 0;

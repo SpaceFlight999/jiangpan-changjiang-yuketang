@@ -1152,3 +1152,237 @@ test('自测逐题页仅完成部分题目时综合判定为进行中，自动�
   assert.equal(await p.evaluate(() => window.q2Done), 1);
   assert.deepEqual(await selected(p), ['choice2=1']);
 });
+
+test('自测多选题超过 5 次仍持续纠错直到正确，正确后才跳往下一节', async t => {
+  const st1 = graph + '/self-test/301';
+  const st2 = graph + '/self-test/302';
+  const qMulti = problem(1, '下列哪些属于现代国防特征？', ['全民性', '盈利性', '综合性', '层次性'], '多选题');
+  const body = catalog(row('s1', '自测', 'is-active') + row('s2', '自测'))
+    + `<main id="stage"><form>${qMulti}<div class="rain-btn" id="submit">提交</div></form></main>`;
+  const p = await fixture(t, st1, body);
+  await p.evaluate(({ st2 }) => {
+    window.tries = [];
+    window.jumpedTo2 = 0;
+    // 故意让模型前 6 次都猜错，验证脚本超过 5 次后仍继续纠错直到命中 ACD
+    const guesses = ['AB', 'AC', 'AD', 'BC', 'BD', 'CD', 'ACD'];
+    let idx = 0;
+    window.__mockGM = () => {
+      const g = guesses[Math.min(idx++, guesses.length - 1)];
+      return { status: 200, body: { choices: [{ message: { content: `<ans>1${g}</ans>` } }] } };
+    };
+    document.querySelector('#submit').onclick = () => {
+      const pick = [...document.querySelectorAll('#q1 input:checked')].map(i => 'ABCD'[Number(i.value)]).join('');
+      window.tries.push(pick);
+      const ok = pick === 'ACD';
+      document.querySelector('#q1 .problem-answer-result-card')?.remove();
+      document.querySelector('#q1').insertAdjacentHTML('beforeend',
+        `<div class="problem-answer-result-card"><span class="${ok ? 'problem-answer-result-card__answer--success' : 'problem-answer-result-card__answer--danger'}">${ok ? '回答正确' : '回答错误'}</span></div>`);
+    };
+    document.querySelector('[data-id="s2"]').onclick = () => {
+      window.jumpedTo2++;
+      document.querySelector('.is-active').classList.remove('is-active');
+      document.querySelector('[data-id="s2"]').classList.add('is-active');
+      history.pushState({}, '', st2);
+      document.querySelector('#stage').innerHTML = '<div class="el-empty"><p>暂无题目，请选择其它适合你的知识点</p></div>';
+      window.dispatchEvent(new Event('urlchange'));
+    };
+  }, { st2 });
+  await p.locator(panel + ' #apiBox summary').click();
+  await view(p, 'apiKey').fill('mock-persist-key');
+  await click(p, 'apiSave');
+  await view(p, 'autoSubmit').check();
+  await click(p, 'aiSolve');
+  await p.locator(panel + ' #status').filter({ hasText: '目录中没有后续待做的练习或自测' }).waitFor({ state: 'visible', timeout: 22000 });
+  const tries = await p.evaluate(() => window.tries);
+  assert.equal(tries.length, 7, '必须持续纠错 7 次直到正确');
+  assert.equal(tries[tries.length - 1], 'ACD');
+  assert.equal(await p.evaluate(() => window.jumpedTo2), 1, '只有答对后才跳往下一节');
+});
+
+test('自测提交判错后若被锁定无法继续纠错，坚决停止且绝不跳往下一节', async t => {
+  const st1 = graph + '/self-test/311';
+  const st2 = graph + '/self-test/312';
+  const body = catalog(row('l1', '自测', 'is-active') + row('l2', '自测'))
+    + `<main id="stage"><form>${one}<div class="rain-btn" id="submit">提交</div></form></main>`;
+  const p = await fixture(t, st1, body);
+  await p.evaluate(() => {
+    window.jumpedWrong = 0;
+    window.__mockGM = () => ({ status: 200, body: { choices: [{ message: { content: '<ans>1A</ans>' } }] } });
+    document.querySelector('#submit').onclick = () => {
+      document.querySelectorAll('#q1 input').forEach(i => i.disabled = true);
+      document.querySelector('#submit').classList.add('disabled');
+      document.querySelector('#q1').insertAdjacentHTML('beforeend',
+        '<div class="problem-answer-result-card"><span class="problem-answer-result-card__answer--danger">回答错误</span></div>');
+    };
+    document.querySelector('[data-id="l2"]').onclick = () => { window.jumpedWrong++; };
+  });
+  await p.locator(panel + ' #apiBox summary').click();
+  await view(p, 'apiKey').fill('mock-lock-key');
+  await click(p, 'apiSave');
+  await view(p, 'autoSubmit').check();
+  await click(p, 'aiSolve');
+  await until(p, '已停止跳转');
+  await wait(800);
+  assert.equal(await p.evaluate(() => window.jumpedWrong), 0, '判错未纠正时严禁跳转下一节');
+  assert.ok((await p.url()).endsWith('/self-test/311'));
+});
+
+test('延迟判分与多题部分判错：一题正确不掩盖另一题错误，等待判分完成并纠错至全对才跳下一节', async t => {
+  const st1 = graph + '/self-test/321';
+  const st2 = graph + '/self-test/322';
+  const q1 = problem(1, '水的化学式是？', ['氧气', 'H<sub>2</sub>O', '二氧化碳']);
+  const q2 = problem(2, '地球的天然卫星是？', ['火星', '月球', '金星']);
+  const body = catalog(row('m1', '自测', 'is-active') + row('m2', '自测'))
+    + `<main id="stage"><form>${q1 + q2}<div class="rain-btn" id="submit">提交</div></form></main>`;
+  const p = await fixture(t, st1, body);
+  await p.evaluate(({ st2 }) => {
+    window.subCount = 0;
+    window.jumpedAfterAllRight = 0;
+    window.__mockGM = req => {
+      const msg = JSON.parse(req.data).messages[1].content;
+      if (msg.includes('已排除错误答案')) return { status: 200, body: { choices: [{ message: { content: '<ans>1B</ans>' } }] } };
+      // 首次 Q1 选对(B)，Q2 故意选错(A)
+      return { status: 200, body: { choices: [{ message: { content: '<ans>1B\n2A</ans>' } }] } };
+    };
+    const sub = document.querySelector('#submit');
+    sub.onclick = () => {
+      window.subCount++;
+      sub.classList.add('loading');
+      sub.textContent = '正在提交...';
+      // 模拟 950ms 慢网络判分，超过旧版 600ms 固定等待
+      setTimeout(() => {
+        sub.classList.remove('loading');
+        sub.textContent = '提交';
+        const v1 = document.querySelector('#q1 input:checked')?.value;
+        const v2 = document.querySelector('#q2 input:checked')?.value;
+        document.querySelector('#q1 .problem-answer-result-card')?.remove();
+        document.querySelector('#q2 .problem-answer-result-card')?.remove();
+        // 故意不给 Q2 加 --danger 类，仅放文本“回答错误”，验证 Q1 的“回答正确”不会掩盖 Q2
+        document.querySelector('#q1').insertAdjacentHTML('beforeend',
+          `<div class="problem-answer-result-card">${v1 === '1' ? '回答正确' : '回答错误'}</div>`);
+        document.querySelector('#q2').insertAdjacentHTML('beforeend',
+          `<div class="problem-answer-result-card">${v2 === '1' ? '回答正确' : '回答错误'}</div>`);
+      }, 950);
+    };
+    document.querySelector('[data-id="m2"]').onclick = () => {
+      window.jumpedAfterAllRight++;
+      document.querySelector('.is-active').classList.remove('is-active');
+      document.querySelector('[data-id="m2"]').classList.add('is-active');
+      history.pushState({}, '', st2);
+      document.querySelector('#stage').innerHTML = '<div class="el-empty"><p>暂无题目，请选择其它适合你的知识点</p></div>';
+      window.dispatchEvent(new Event('urlchange'));
+    };
+  }, { st2 });
+  await p.locator(panel + ' #apiBox summary').click();
+  await view(p, 'apiKey').fill('mock-delay-key');
+  await click(p, 'apiSave');
+  await view(p, 'autoSubmit').check();
+  await click(p, 'aiSolve');
+  await p.locator(panel + ' #status').filter({ hasText: '目录中没有后续待做的练习或自测' }).waitFor({ state: 'visible', timeout: 14000 });
+  assert.equal(await p.evaluate(() => window.subCount), 2, '须等待延迟判分识别 Q2 错误并纠错重提');
+  assert.equal(await p.evaluate(() => window.jumpedAfterAllRight), 1);
+});
+
+test('仅刷视频模式彻底隐藏 API 与答题控件，无视随堂弹窗与自测项，且可从自测页直接跳去播视频', async t => {
+  const st1 = graph + '/self-test/501';
+  const v1 = graph + '/video/502';
+  const v2 = graph + '/video/503';
+  const body = catalog(row('s1', '自测', 'is-active') + row('v1', '视频') + row('s2', '自测') + row('v2', '视频'))
+    + `<main id="stage"><form>${problem(1, '不应被作答的自测题', ['甲', '乙'])}<div class="rain-btn" id="submit">提交</div></form></main>`;
+  const p = await fixture(t, st1, body);
+  await p.evaluate(({ v1, v2, popQ }) => {
+    window.apiCalls = 0;
+    window.played = [];
+    window.s2Clicks = 0;
+    window.__mockGM = () => {
+      window.apiCalls++;
+      return { status: 200, body: { choices: [{ message: { content: '<ans>1A</ans>' } }] } };
+    };
+    const openVideo = (id, url, clipNo, withPopup) => {
+      document.querySelector('.is-active')?.classList.remove('is-active');
+      document.querySelector(`[data-id="${id}"]`).classList.add('is-active');
+      history.pushState({}, '', url);
+      document.querySelector('#stage').innerHTML = `<div class="learning-center-player"><video muted src="/fixture/${clipNo}.webm" preload="auto"></video></div>`
+        + (withPopup ? `<div class="popup-box">${popQ}</div>` : '');
+      const v = document.querySelector('#stage video');
+      v.addEventListener('play', () => window.played.push(id));
+      window.dispatchEvent(new Event('urlchange'));
+    };
+    document.querySelector('[data-id="v1"]').onclick = () => openVideo('v1', v1, 1, false);
+    document.querySelector('[data-id="s2"]').onclick = () => { window.s2Clicks++; };
+    document.querySelector('[data-id="v2"]').onclick = () => openVideo('v2', v2, 2, true);
+  }, { v1, v2, popQ: problem(1, '随堂弹窗题不应在仅刷视频下自动作答', ['对', '错']) });
+
+  // 先在混合模式填好 API Key 并打开连播自动答题，验证切到“仅刷视频”后完全隔离
+  await p.locator(panel + ' #apiBox summary').click();
+  await view(p, 'apiKey').fill('mock-video-only');
+  await click(p, 'apiSave');
+  await click(p, 'modeVideo');
+  assert.equal(await view(p, 'apiBox').isVisible(), false, '仅刷视频应隐藏模型 API 设置');
+  assert.equal(await view(p, 'practice').isVisible(), false, '仅刷视频应隐藏刷题面板');
+  assert.equal(await view(p, 'autoQuizWrap').isVisible(), false, '仅刷视频应隐藏连播自动答题开关');
+  assert.match(await view(p, 'apiBadge').innerText(), /仅刷视频 · 本地零消耗/);
+  assert.equal(await view(p, 'toggle').innerText(), '开始仅刷视频');
+
+  // 直接在自测页点“开始仅刷视频”：自动跳到 v1 播放，播完跳过 s2 自测直接到 v2，遇随堂弹窗不调 API 而是暂停等待
+  await click(p, 'toggle');
+  await p.locator(panel + ' #status').filter({ hasText: '请先处理页面提示，再继续连播' }).waitFor({ state: 'visible', timeout: 14000 });
+  assert.deepEqual(await p.evaluate(() => window.played), ['v1'], 'v1 应正常播放，v2 遇弹窗应暂停不自动答');
+  assert.equal(await p.evaluate(() => window.s2Clicks), 0, '仅刷视频绝不可点击自测目录项');
+  assert.equal(await p.evaluate(() => window.apiCalls), 0, '仅刷视频全程 0 次模型调用');
+});
+
+test('仅做题模式隐藏视频控件，从视频页直接跳自测连续做题且绝不播放视频，并持久化模式', async t => {
+  const v1 = graph + '/video/601';
+  const st1 = graph + '/self-test/602';
+  const st2 = graph + '/self-test/604';
+  const body = catalog(row('v1', '视频', 'is-active') + row('s1', '自测') + row('v2', '视频') + row('s2', '自测'))
+    + `<main id="stage"><div class="learning-center-player"><video muted src="/fixture/1.webm" preload="auto"></video></div></main>`;
+  const p = await fixture(t, v1, body);
+  await p.evaluate(({ st1, st2, q1, q2 }) => {
+    window.videoPlayCount = 0;
+    window.v2Clicks = 0;
+    window.solved = [];
+    document.querySelector('video').addEventListener('play', () => window.videoPlayCount++);
+    window.__mockGM = () => ({ status: 200, body: { choices: [{ message: { content: '<ans>1B</ans>' } }] } });
+    const openQuiz = (id, url, qHtml) => {
+      document.querySelector('.is-active')?.classList.remove('is-active');
+      document.querySelector(`[data-id="${id}"]`).classList.add('is-active');
+      history.pushState({}, '', url);
+      document.querySelector('#stage').innerHTML = `<form>${qHtml}<div class="rain-btn" id="submit">提交</div></form>`;
+      document.querySelector('#stage #submit').onclick = () => {
+        window.solved.push(id);
+        document.querySelector('.problem-common').insertAdjacentHTML('beforeend',
+          '<div class="problem-answer-result-card problem-answer-result-card__answer--success">回答正确</div>');
+      };
+      window.dispatchEvent(new Event('urlchange'));
+    };
+    document.querySelector('[data-id="s1"]').onclick = () => openQuiz('s1', st1, q1);
+    document.querySelector('[data-id="v2"]').onclick = () => { window.v2Clicks++; };
+    document.querySelector('[data-id="s2"]').onclick = () => openQuiz('s2', st2, q2);
+  }, {
+    st1, st2,
+    q1: problem(1, '水的化学式是？', ['氧气', 'H<sub>2</sub>O', '二氧化碳']),
+    q2: problem(1, '地球的天然卫星是？', ['火星', '月球', '金星']),
+  });
+
+  await click(p, 'modeQuiz');
+  assert.equal(await view(p, 'play').isVisible(), false, '仅做题应隐藏视频连播控件');
+  assert.equal(await view(p, 'practice').isVisible(), true, '仅做题在视频页也直接展示做题面板');
+  assert.equal(await view(p, 'aiSolve').innerText(), '从目录开始做题');
+
+  await p.locator(panel + ' #apiBox summary').click();
+  await view(p, 'apiKey').fill('mock-quiz-only');
+  await click(p, 'apiSave');
+  await view(p, 'autoSubmit').check();
+  await click(p, 'aiSolve');
+  await p.locator(panel + ' #status').filter({ hasText: '目录中没有后续待做的练习或自测' }).waitFor({ state: 'visible', timeout: 14000 });
+  assert.equal(await p.evaluate(() => window.videoPlayCount), 0, '仅做题模式绝不播放视频');
+  assert.equal(await p.evaluate(() => window.v2Clicks), 0, '仅做题模式绝不点击目录中的视频项');
+  assert.deepEqual(await p.evaluate(() => window.solved), ['s1', 's2']);
+
+  // 重新打开视频页后仍保持“仅做题”模式
+  await p.goto(origin + v1, { waitUntil: 'load' });
+  assert.equal(await view(p, 'modeQuiz').getAttribute('aria-selected'), 'true');
+  assert.equal(await view(p, 'play').isVisible(), false);
+});

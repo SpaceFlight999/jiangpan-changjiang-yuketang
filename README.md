@@ -1,13 +1,17 @@
-# 江畔 · 长江雨课堂网页版（v1.4.0）
+# 江畔 · 长江雨课堂网页版（v1.5.0）
 
-适用于 **Windows（Microsoft Edge + 篡改猴）** 与 **iOS / iPadOS（Safari + Stay / Userscripts / Tampermonkey）**。课程连播支持跨多章节/多容器与多种标签/SVG 图标连续读取全部视频，练习文字提取、去重、本地记忆、预填以及**多区域综合判定自测完成状态**都在本机执行；配置 **DeepSeek / Gemini（或任意 OpenAI 兼容）API** 后，支持练习/自测页一键 AI 连续自主答题、自动展开折叠章节、跳过已完成与「暂无题目」空小节、自动提交与答错换项重试。刷视频本身不消耗任何模型额度。
+适用于 **Windows（Microsoft Edge + 篡改猴）** 与 **iOS / iPadOS（Safari + Stay / Userscripts / Tampermonkey）**。面板顶部提供 **「混合 / 仅刷视频 / 仅做题」三大独立工作模式**一键切换：
+
+- **仅刷视频**：彻底隐藏所有模型 API 与刷题控件，完全不管任何随堂弹窗与自测题，全程零 API 调用，只按目录连续播放视频（即使当前在练习页点开始也会自动跳去播视频）。
+- **仅做题**：隐藏视频连播控件，绝不播放视频；从目录页或视频页也可直接点「从目录开始做题」自动跳过所有视频项连续刷自测/练习。严格执行 **零错误才跳下一节**（提交成功≠完成，判错自动持续换选纠错至完全正确，最多 32 次重试；若被系统锁定无法纠错则坚决停止不跳过）。
+- **混合**：视频连播与 AI 自主答题协同推进，按页面自动切换视图，并可按需勾选「连播自动答题」处理随堂弹窗与目录练习。
 
 - **桌面 Edge 详细用户手册**：[docs/USER_MANUAL.md](./docs/USER_MANUAL.md)
 - **iOS / iPadOS Safari 使用手册**：[docs/IOS_SAFARI_MANUAL.md](./docs/IOS_SAFARI_MANUAL.md)（独立适配版：[changjiang-ios-safari.user.js](./changjiang-ios-safari.user.js)）
 - **适配依据、测试与用量对比**：[docs/verification.md](./docs/verification.md)
 - **桌面油猴直接导入包**：[changjiang-tampermonkey.zip](./changjiang-tampermonkey.zip)（无需解压，直接导入 Edge 篡改猴）
-- **iOS Safari 分发包**：[jiangpan-ios-safari-v1.4.0.zip](./jiangpan-ios-safari-v1.4.0.zip)（含 iOS 脚本与 Safari 安装手册）
-- **桌面完整分发包**：[jiangpan-changjiang-v1.4.0-release.zip](./jiangpan-changjiang-v1.4.0-release.zip)（含脚本、油猴导入包与完整中文用户手册）
+- **iOS Safari 分发包**：[jiangpan-ios-safari-v1.5.0.zip](./jiangpan-ios-safari-v1.5.0.zip)（含 iOS 脚本与 Safari 安装手册）
+- **桌面完整分发包**：[jiangpan-changjiang-v1.5.0-release.zip](./jiangpan-changjiang-v1.5.0-release.zip)（含脚本、油猴导入包与完整中文用户手册）
 
 > **隐私声明**：本仓库及所有压缩包均**不含任何个人 API Key、账号凭据或 Cookie**。你在面板中填写的 API Key 仅保存在本机浏览器油猴存储中。
 
@@ -15,11 +19,11 @@
 
 ```text
 .
-├── changjiang.user.js                      # 桌面 Edge 主油猴脚本（v1.4.0）
-├── changjiang-ios-safari.user.js           # iOS / iPadOS Safari 专用版（v1.4.0）
+├── changjiang.user.js                      # 桌面 Edge 主油猴脚本（v1.5.0）
+├── changjiang-ios-safari.user.js           # iOS / iPadOS Safari 专用版（v1.5.0）
 ├── changjiang-tampermonkey.zip             # 桌面篡改猴直接导入包（仅含 changjiang.user.js）
-├── jiangpan-changjiang-v1.4.0-release.zip  # 桌面完整发布包（脚本 + 导入包 + 用户手册）
-├── jiangpan-ios-safari-v1.4.0.zip          # iOS Safari 发布包（iOS 脚本 + Safari 手册）
+├── jiangpan-changjiang-v1.5.0-release.zip  # 桌面完整发布包（脚本 + 导入包 + 用户手册）
+├── jiangpan-ios-safari-v1.5.0.zip          # iOS Safari 发布包（iOS 脚本 + Safari 手册）
 ├── README.md                               # 项目概览与快速开始
 ├── docs/
 │   ├── USER_MANUAL.md                      # 桌面 Edge 详细用户手册与适配路径说明
@@ -27,8 +31,8 @@
 │   ├── verification.md                     # 公开前端适配依据、回归测试与 token 对比
 │   └── superpowers/specs/                  # 初始设计规格文档
 └── tests/
-    ├── browser.test.cjs                    # 桌面 Edge 自动化回归测试（41 项）
-    ├── ios-safari.test.cjs                 # iOS Safari 移动端与 GM4 兼容回归测试（6 项）
+    ├── browser.test.cjs                    # 桌面 Edge 自动化回归测试（46 项）
+    ├── ios-safari.test.cjs                 # iOS Safari 移动端与 GM4 兼容回归测试（8 项）
     └── clip.webm                           # 离线测试样片
 ```
 
@@ -61,7 +65,7 @@
 3. 勾选 **「预填后自动提交」** 后，无论是点 **AI 自主答题** 还是手动点 **预填答案**，只要本页所有可见题目均成功预填且无图片/手动题或未确认项，都会等待页面提交按钮（含雨课堂 `RainBtn`）解除禁用后自动点击提交及二次确认。若有图片题或任意失败项，会停止提交并提示人工核对。考试、测验（`/exam/`、`/quiz/`）、直播和教师页始终不启用面板。
 4. 默认开启 **「答错自动换项重试」**、**「答完自动下一节」** 与 **「跳过已完成」**：
    - **智能自测完成状态综合判定**：针对自测题不在左侧目录标「已完成」的情况，脚本会综合爬取页面顶部/侧栏掌握度、进度条、答题卡题号状态、得分/完成比例、重测/查看报告按钮以及界面中对应的任务卡片（并自动屏蔽题干文字、非激活标签和其它章节卡片的干扰），准确区分「已完成」「进行中」「未完成」与「暂无题目」。对已完成自测 0 模型调用直接跳过；对仅完成部分题目的逐题页自动点答题卡或「下一题」继续完成剩余题目。
-   - 自动提交后若页面判错/半对且仍允许改选（哪怕网页保留了上次勾选的选项），脚本会自动排除已错选项并切换其它选项（多选题会自动取消多余旧勾选并勾选新项）重新提交，直至通过或用完重试次数，且仅在通过后才写入本课记忆。
+   - **严格零错误才跳转与持续纠错**：提交成功绝不作为跳到下一节的依据！脚本会等待延迟判分（最长 5 秒加载态轮询），逐题核对正误并避免一题正确掩盖另一题错误。只要出现「回答错误」「回答半对」或答题卡标红，只要仍允许改选（哪怕网页保留了上次勾选的选项），就会自动取消多余旧勾选、排除已错选项持续换选重提（最多 32 次，覆盖 4~5 选多选题全部常见组合），直到**完全无错**后才写入本课记忆并跳往下一题/下一节；若题目被系统锁定无法继续纠错，坚决停止跳转并提示人工核对。
    - 点击 **AI 自主答题** 后会自动进入连续模式（按钮变为「停止连续答题」可随时中止），当前节答完会自动展开后续折叠章节/知识点目录并跳至下一节待做自测或练习；遇到「暂无题目，请选择其它适合你的知识点」等无题空小节会自动跳过（不消耗模型额度）。
 4. 如需手动操作或暂不配置 API，仍可点击 **读取本页练习 → 复制题目**，在答案框按以下格式每行填写一题后点 **预填答案**：
 
