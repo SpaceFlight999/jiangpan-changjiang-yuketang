@@ -171,7 +171,7 @@ test('模拟免费 Userscripts（仅异步 GM.*）：iPhone 默认收起胶囊�
 
   // 页面诊断显示 GM4 存储引擎
   await click(p, 'diagnose');
-  assert.match(await view(p, 'diagnosis').innerText(), /江畔 iOS 1\.5\.0 \(GM4\)/);
+  assert.match(await view(p, 'diagnosis').innerText(), /江畔 iOS 1\.5\.1 \(GM4\)/);
 
   // 保存 Gemini 配置并重载页面验证异步 GM.getValue 恢复
   await view(p, 'apiProvider').selectOption('gemini');
@@ -270,7 +270,7 @@ test('无 GM 存储时自动降级 localStorage 保存偏好与本课记忆', as
   const p = await iosFixture(t, exercise, `<form>${one}</form>`, { gmMode: 'none' });
   await click(p, 'mini');
   await click(p, 'diagnose');
-  assert.match(await view(p, 'diagnosis').innerText(), /江畔 iOS 1\.5\.0 \(LS\)/);
+  assert.match(await view(p, 'diagnosis').innerText(), /江畔 iOS 1\.5\.1 \(LS\)/);
   await click(p, 'read');
   await view(p, 'remember').check();
   await view(p, 'answers').fill('1B');
@@ -416,4 +416,66 @@ test('iOS 三模式独立切换（混合/仅刷视频/仅做题）：仅刷视�
   await click(p, 'mini');
   assert.equal(await view(p, 'modeQuiz').getAttribute('aria-selected'), 'true');
   assert.equal(await view(p, 'play').isVisible(), false);
+});
+
+test('iOS 数字人视频（.digital-human-video-box.main-video + hide-video）可正常识别并 2 倍速播放', async t => {
+  const dh1 = graph + '/video/811';
+  const body = `<style>.hide-video video{display:none;}</style>`
+    + catalog(row('id1', '视频', 'is-active'))
+    + `<div class="learning-center-player digital-human">
+         <div class="digital-human-video-multiple-box">
+           <div class="digital-human-video-box main-video use-canvas-play hide-video" style="width:360px;height:210px">
+             <video id="iosDhMain" muted preload="auto" src="/fixture/1.webm"></video>
+             <canvas class="canvas-element" width="360" height="210"></canvas>
+           </div>
+           <div class="digital-human-video-box other-video" style="width:360px;height:210px">
+             <video id="iosDhOther" muted preload="auto" src="/fixture/2.webm"></video>
+           </div>
+         </div>
+         <div class="media-controls-box"><div class="rate-config-box">
+           <div class="rate-config-item" data-r="2">2x</div>
+           <div class="rate-config-item active" data-r="1">1x</div>
+         </div></div>
+       </div>`;
+  const p = await iosFixture(t, dh1, body, { gmMode: 'sync' });
+  await p.evaluate(() => {
+    window.iosDhPlayed = 0;
+    window.iosDhOther = 0;
+    const v = document.querySelector('#iosDhMain');
+    v.addEventListener('play', () => window.iosDhPlayed++);
+    document.querySelector('#iosDhOther').addEventListener('play', () => window.iosDhOther++);
+    document.querySelectorAll('.rate-config-item').forEach(el => {
+      el.addEventListener('click', () => { v.playbackRate = Number(el.dataset.r); el.classList.add('active'); });
+    });
+  });
+  await click(p, 'mini');
+  await click(p, 'modeVideo');
+  await view(p, 'speed').selectOption('2');
+  await click(p, 'toggle');
+  await until(p, '目录中没有后续可播放的视频', 10000);
+  assert.ok(await p.evaluate(() => window.iosDhPlayed >= 1));
+  assert.equal(await p.evaluate(() => window.iosDhOther), 0);
+  assert.equal(await p.locator('#iosDhMain').evaluate(v => v.playbackRate), 2);
+});
+
+test('iOS 实时检测视频意外暂停并自动点击播放按钮续播', async t => {
+  const p = await iosFixture(t, videoPage, catalog(row('ip1', '视频', 'is-active')) + `<div class="xt_video_player_container">
+    <div class="xt_video_player_wrap">
+      <video id="iosPauseV" muted preload="auto" src="/fixture/1.webm"></video>
+      <div class="xt_video_player_big_play_btn" id="iosBigPlay" style="display:none;width:64px;height:64px">▶</div>
+    </div>
+  </div>`, { gmMode: 'sync' });
+  await p.evaluate(() => {
+    window.iosBigPlayClicks = 0;
+    const v = document.querySelector('#iosPauseV');
+    const btn = document.querySelector('#iosBigPlay');
+    btn.onclick = () => { window.iosBigPlayClicks++; btn.style.display = 'none'; v.play(); };
+    window.triggerPause = () => { v.pause(); btn.style.display = 'block'; };
+  });
+  await click(p, 'mini');
+  await click(p, 'toggle');
+  await until(p, '正在连播');
+  await p.evaluate(() => window.triggerPause());
+  await p.waitForFunction(() => window.iosBigPlayClicks >= 1 && !document.querySelector('#iosPauseV').paused, null, { timeout: 6000 });
+  assert.ok(await p.evaluate(() => window.iosBigPlayClicks >= 1));
 });

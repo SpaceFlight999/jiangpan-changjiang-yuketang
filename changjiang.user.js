@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         江畔 · 长江雨课堂连播与练习
 // @namespace    local.jiangpan.changjiang
-// @version      1.5.0
+// @version      1.5.1
 // @description  支持「混合 / 仅刷视频 / 仅做题」三模式独立切换：仅刷视频零 API 干预，仅做题自动跳视频并严格零错误纠错，混合模式协同推进。
 // @match        https://changjiang.yuketang.cn/*
 // @noframes
@@ -98,7 +98,7 @@
     gemini: { url: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-3.8-flash', label: 'Gemini' },
     openai: { url: 'https://api.openai.com/v1', model: 'gpt-4o-mini', label: 'OpenAI 兼容' },
   };
-  const prefs = { workMode: 'mixed', speed: 0, mute: false, skip: true, autoQuiz: false, autoSubmit: false, deepThink: true, autoRetry: true, autoNext: true, ...getSetting('settings', {}) };
+  const prefs = { workMode: 'mixed', speed: 0, mute: false, skip: true, autoResume: true, autoQuiz: false, autoSubmit: false, deepThink: true, autoRetry: true, autoNext: true, ...getSetting('settings', {}) };
   if (!['mixed', 'video', 'quiz'].includes(prefs.workMode)) prefs.workMode = 'mixed';
   const WORK_MODE_LABELS = { mixed: '混合模式', video: '仅刷视频', quiz: '仅做题' };
   const isVideoOnly = () => prefs.workMode === 'video';
@@ -349,12 +349,27 @@
     return { reason: trees.length ? '无法确定当前位置，请打开要学习的课程节' : '请展开课程目录或打开一个课程节' };
   }
 
+  function videoShown(v) {
+    if (!v?.isConnected) return false;
+    if (shown(v)) return true;
+    // 数字人视频使用 Canvas 抠像/封面覆盖（use-canvas-play / hide-video）隐藏原生 <video>，按播放器容器可见性判定。
+    const dhBox = v.closest('.digital-human-video-box,.learning-center-player.digital-human');
+    return !!(dhBox && shown(dhBox));
+  }
   function mainVideos(doc) {
     const candidates = all(doc, 'video').filter(v =>
-      shown(v) && !v.closest('.other-video,.digital-human-video-box,.comment-item,.el-dialog,[role="dialog"],.problem-common')
+      videoShown(v)
+      && !v.closest('.other-video,.comment-item,.el-dialog,[role="dialog"],.problem-common')
       && v.duration !== Infinity);
-    const main = candidates.filter(v => v.closest('.learning-center-player,.xt_video_player_wrap,.xtplayer,.video-main,.main-video,.video-container'));
-    return main.length ? main : candidates;
+    const nonDhMain = candidates.filter(v =>
+      !v.closest('.digital-human-video-box')
+      && v.closest('.learning-center-player,.xt_video_player_wrap,.xtplayer,.video-main,.main-video,.video-container'));
+    if (nonDhMain.length) return nonDhMain;
+    const dhMain = candidates.filter(v =>
+      v.closest('.learning-center-player.digital-human,.digital-human-video-box.main-video,.digital-human-video-multiple-box > .main-video'));
+    if (dhMain.length) return dhMain;
+    const anyDh = candidates.filter(v => v.closest('.digital-human-video-box'));
+    return anyDh.length ? anyDh : candidates;
   }
   function mainVideo(doc) {
     const list = mainVideos(doc);
@@ -376,7 +391,7 @@
     } catch { return null; }
   }
   const incoming = takeHandoff();
-  const sourceOf = v => v.currentSrc || v.getAttribute('src') || v.querySelector('source')?.src || '';
+  const sourceOf = v => v.currentSrc || v.src || v.getAttribute('src') || v.querySelector('source')?.src || (v.srcObject ? 'srcObject' : '');
   function cancelChange() {
     if (change?.clicked) takeHandoff();
     change = null;
@@ -386,6 +401,7 @@
     practiceLoop = false;
     mismatchSkips = 0;
     cancelChange();
+    if (bound?.resumeTimer) { clearTimeout(bound.resumeTimer); bound.resumeTimer = 0; }
     if (bound && pause && !bound.video.paused) bound.video.pause();
     if (bound?.mutedByUs) applyMute(bound, false);
     status(message);
@@ -482,7 +498,8 @@
     }
   }
   const validPage = move => samePage(page, move.page) && samePage(page, currentPage());
-  const playerBox = v => v.closest('.xt_video_player_container,.xt_video_player_wrap,.xtplayer,.learning-center-player,.video-main,.main-video,.video-container') || v.ownerDocument;
+  const playerBox = v => v.closest('.learning-center-player,.xt_video_player_container,.xt_video_player_wrap,.xtplayer')
+    || v.closest('.video-main,.main-video,.video-container') || v.ownerDocument;
   function hoverClick(holder, target) {
     if (holder) {
       holder.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, clientX: 0, clientY: 0 }));
@@ -491,17 +508,30 @@
     target.click();
     if (holder) holder.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, clientX: 0, clientY: 0 }));
   }
-  // XtPlayer 会在 timeupdate 与定时器里按内部倍速/静音状态覆盖 video 属性，需走播放器自身控件。
+  // XtPlayer 与数字人播放器会在内部状态中维护倍速/静音，优先走播放器自身控件。
   function applySpeed(link) {
     if (!prefs.speed) return;
     const v = link.video;
-    const items = all(playerBox(v), '.xt_video_player_speed li[data-speed],ul[data-type="speed"] li[data-speed]');
+    const box = playerBox(v);
+    const items = all(box, '.xt_video_player_speed li[data-speed],ul[data-type="speed"] li[data-speed]');
     if (items.length) {
       const target = items.find(el => Math.abs(Number(el.getAttribute('data-speed')) - prefs.speed) < 0.01);
       if (target) {
         if (!target.classList.contains('xt_video_player_common_active') || Math.abs(v.playbackRate - prefs.speed) > 0.01) {
           hoverClick(target.closest('.xt_video_player_speed'), target);
         }
+        return;
+      }
+    }
+    const dhItems = all(box, '.rate-config-box .rate-config-item');
+    if (dhItems.length) {
+      const target = dhItems.find(el => {
+        const m = text(el).match(/^(\d+(?:\.\d+)?)\s*x$/i);
+        return m && Math.abs(Number(m[1]) - prefs.speed) < 0.01;
+      });
+      if (target) {
+        if (!target.classList.contains('active') || Math.abs(v.playbackRate - prefs.speed) > 0.01) target.click();
+        if (Math.abs(v.playbackRate - prefs.speed) > 0.01) v.playbackRate = prefs.speed;
         return;
       }
     }
@@ -531,6 +561,62 @@
     applySpeed(link);
     applyMute(link, prefs.mute);
   }
+  function clickPlayerPlay(link) {
+    const box = playerBox(link.video);
+    const btn = visible(box, '.status-box.status-box-show .play-status-box')
+      || visible(box, '.xt_video_player_big_play_btn')
+      || visible(box, '.media-controls-box .play-btn')
+      || visible(box, '.xt_video_player_play_btn:not(.xt_video_player_play_btn_pause)');
+    if (btn && !locked(btn)) {
+      btn.click();
+      return true;
+    }
+    return false;
+  }
+  async function resumeIfPaused(link) {
+    if (!running || isQuizOnly() || !prefs.autoResume || change || aiBusy || bound !== link || link.resuming) return;
+    if (!page || page.type !== 'video') return;
+    const v = link.video;
+    if (!v.paused || v.ended || v.seeking || (!link.src && !v.readyState)) return;
+    if (promptOpen(page.doc)) {
+      if (canAutoQuiz() && all(page.doc, '.problem-common').some(el => shown(el) && inspect(el) !== 'done')) {
+        solveVideoPopup(page.doc);
+      } else {
+        stop('请先处理页面提示，再继续连播');
+      }
+      return;
+    }
+    if ((link.resumeFails || 0) >= 8) {
+      stop('检测到多次暂停且无法自动续播，请手动点播放');
+      return;
+    }
+    link.resuming = true;
+    status('检测到视频暂停，自动点击续播');
+    try {
+      applyMediaOptions(link);
+      const clicked = clickPlayerPlay(link);
+      if (clicked) await sleep(200);
+      if (running && bound === link && !change && !aiBusy && v.paused && !v.ended) {
+        applyMediaOptions(link);
+        await v.play();
+      }
+      await sleep(100);
+      if (running && bound === link && !v.paused && !change) {
+        link.resumeFails = 0;
+        status('正在连播');
+      } else if (running && bound === link && !change) {
+        link.resumeFails = (link.resumeFails || 0) + 1;
+      }
+    } catch (error) {
+      if (!running || bound !== link || change) return;
+      link.resumeFails = (link.resumeFails || 0) + 1;
+      if (error.name === 'NotAllowedError' && link.resumeFails >= 3) {
+        stop('浏览器限制自动续播，请勾选静音或手动点播放');
+      }
+    } finally {
+      link.resuming = false;
+    }
+  }
   async function playOnce() {
     const link = bound;
     if (!running || isQuizOnly() || change || !link || link.attempted) return;
@@ -543,7 +629,10 @@
     try {
       applyMediaOptions(link);
       await v.play();
-      if (bound === link && running && !v.paused && !change) status('正在连播');
+      if (bound === link && running && !v.paused && !change) {
+        link.resumeFails = 0;
+        status('正在连播');
+      }
     } catch (error) {
       if (!running || bound !== link || change || link.src !== sourceOf(v)) return;
       if (error.name === 'AbortError' && v.readyState === 0) {
@@ -559,11 +648,12 @@
     if (bound?.video === v && bound?.src === src) return;
     const old = bound;
     old?.events.abort();
+    if (old?.resumeTimer) clearTimeout(old.resumeTimer);
     const mutedByUs = !!old?.mutedByUs && old.video === v;
     if (old?.mutedByUs && old.video !== v) applyMute(old, false);
     bound = null;
     if (!v) { renderTime(); return; }
-    const link = bound = { video: v, src, attempted: false, mutedByUs, speedTries: 0, position: position(v.ownerDocument), events: new AbortController() };
+    const link = bound = { video: v, src, attempted: false, resuming: false, resumeFails: 0, resumeTimer: 0, mutedByUs, speedTries: 0, position: position(v.ownerDocument), events: new AbortController() };
     const on = (type, fn) => v.addEventListener(type, fn, { signal: link.events.signal });
     on('loadedmetadata', () => {
       if (running && !change && sourceOf(v) === link.src) applyMediaOptions(link);
@@ -576,6 +666,8 @@
     on('loadstart', schedule);
     on('playing', () => {
       link.position = position(v.ownerDocument);
+      link.resumeFails = 0;
+      if (link.resumeTimer) { clearTimeout(link.resumeTimer); link.resumeTimer = 0; }
       if (change?.media === link && !change.clicked) cancelChange();
       if (running && !change) {
         applyMediaOptions(link);
@@ -583,7 +675,18 @@
       }
     });
     on('pause', () => {
-      if (running && !change && !v.ended && !v.seeking && v.readyState > 0) status('视频已暂停，可在播放器继续');
+      if (running && !change && !v.ended && !v.seeking && v.readyState > 0) {
+        if (prefs.autoResume && !aiBusy) {
+          status('检测到视频暂停，即将自动续播');
+          if (link.resumeTimer) clearTimeout(link.resumeTimer);
+          link.resumeTimer = setTimeout(() => {
+            link.resumeTimer = 0;
+            resumeIfPaused(link);
+          }, 550);
+        } else {
+          status('视频已暂停，可在播放器继续');
+        }
+      }
     });
     on('error', () => {
       if (running && !change && v.error) stop('视频加载失败，请检查网页播放器');
@@ -1806,6 +1909,7 @@
         <div class="row checks">
           <label><input type="checkbox" id="skip">跳过已完成</label>
           <label><input type="checkbox" id="mute">静音播放</label>
+          <label><input type="checkbox" id="autoResume">暂停自动续播</label>
           <label id="autoQuizWrap"><input type="checkbox" id="autoQuiz">连播自动答题</label>
           <label id="playAutoSubmitWrap" hidden><input type="checkbox" id="playAutoSubmit">并自动提交</label>
         </div>
@@ -1894,7 +1998,7 @@
     if (event.key === 'Escape' && !panel.hidden) fold(true);
     if (event.target.matches('textarea,select,button,input')) event.stopPropagation();
   });
-  for (const key of ['speed', 'skip', 'mute', 'autoQuiz', 'autoSubmit', 'autoRetry', 'deepThink', 'autoNext']) {
+  for (const key of ['speed', 'skip', 'mute', 'autoResume', 'autoQuiz', 'autoSubmit', 'autoRetry', 'deepThink', 'autoNext']) {
     if (key === 'speed') ui.speed.value = String(prefs.speed);
     else ui[key].checked = prefs[key];
     ui[key].onchange = () => {
@@ -2057,8 +2161,8 @@
       const d = page.doc;
       const leaves = all(d, LEAF).filter(shown);
       const parts = [
-        '江畔 1.5.0', WORK_MODE_LABELS[prefs.workMode], page.type, d === document ? '主页面' : '同源子页面',
-        '视频 ' + all(d, 'video').filter(shown).length,
+        '江畔 1.5.1', WORK_MODE_LABELS[prefs.workMode], page.type, d === document ? '主页面' : '同源子页面',
+        '视频 ' + mainVideos(d).length,
         '目录项 ' + leaves.length + '（视频 ' + leaves.filter(isVideo).length + '）',
         '当前项 ' + leaves.filter(isActiveLeaf).length,
         '题目 ' + all(d, '.problem-common').filter(shown).length,
@@ -2223,8 +2327,10 @@
       return;
     }
     if (running && !change) {
-      if (v && (bound.src || v.readyState)) playOnce();
-      else if (Date.now() > until) stop('未找到可播放的视频，请检查页面');
+      if (v && (bound.src || v.readyState)) {
+        if (!bound.attempted) playOnce();
+        else if (prefs.autoResume && v.paused && !v.ended && !v.seeking && !bound.resuming && !bound.resumeTimer) resumeIfPaused(bound);
+      } else if (Date.now() > until) stop('未找到可播放的视频，请检查页面');
     }
   }
 

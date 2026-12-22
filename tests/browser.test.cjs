@@ -137,9 +137,10 @@ test('同一播放器更换地址和源，自动续播且末节停止', async t 
   assert.deepEqual(await clicks(p), ['2']);
   assert.equal(await view(p,'toggle').innerText(), '开始连播');
 });
-test('手动暂停不会被脚本强制恢复，停用会取消待切节动作', async t => {
+test('关闭暂停自动续播时手动暂停不会被强制恢复，停用会取消待切节动作', async t => {
   const p = await fixture(t, videoPage, catalog(active + row(2)) + media());
   await mediaReady(p);
+  await view(p, 'autoResume').uncheck();
   await click(p,'toggle');
   await until(p,'正在连播');
   await p.locator('video').evaluate(v=>v.pause());
@@ -1385,4 +1386,107 @@ test('仅做题模式隐藏视频控件，从视频页直接跳自测连续做�
   await p.goto(origin + v1, { waitUntil: 'load' });
   assert.equal(await view(p, 'modeQuiz').getAttribute('aria-selected'), 'true');
   assert.equal(await view(p, 'play').isVisible(), false);
+});
+
+test('数字人视频（.digital-human-video-box.main-video + hide-video Canvas 渲染）可正常识别、2 倍速播放并自动切下一节', async t => {
+  const dh1 = graph + '/video/801';
+  const dh2 = graph + '/video/802';
+  const body = `<style>.hide-video video{opacity:0;visibility:hidden;position:absolute;width:0;height:0;}</style>`
+    + catalog(row('d1', '视频', 'is-active') + row('d2', '视频'))
+    + `<div class="learning-center-player digital-human">
+         <div class="digital-human-video-multiple-box">
+           <div class="digital-human-video-box main-video use-canvas-play hide-video" style="width:640px;height:360px">
+             <div class="video-view-box">
+               <video id="dhMain" class="video-element digital-human-video-element-selector" muted preload="auto" src="/fixture/1.webm"></video>
+               <canvas class="canvas-element" width="640" height="360"></canvas>
+             </div>
+           </div>
+           <div class="digital-human-video-box other-video" style="width:640px;height:360px">
+             <video id="dhOther" muted preload="auto" src="/fixture/2.webm"></video>
+           </div>
+         </div>
+         <div class="media-controls-subtitle-box"><div class="media-controls-box">
+           <div class="right"><div class="list-btn-box rate-btn-box">
+             <div class="btn rate-btn">1x</div>
+             <div class="config-box rate-config-box">
+               <div class="config-item rate-config-item" data-r="2">2x</div>
+               <div class="config-item rate-config-item" data-r="1.5">1.5x</div>
+               <div class="config-item rate-config-item active" data-r="1">1x</div>
+             </div>
+           </div></div>
+         </div></div>
+       </div>`;
+  const p = await fixture(t, dh1, body);
+  await p.evaluate(({ dh2 }) => {
+    window.dhMainPlayed = 0;
+    window.dhOtherPlayed = 0;
+    window.dhRateClicked = '';
+    window.dhNextClicked = 0;
+    const vMain = document.querySelector('#dhMain');
+    const vOther = document.querySelector('#dhOther');
+    vMain.addEventListener('play', () => window.dhMainPlayed++);
+    vOther.addEventListener('play', () => window.dhOtherPlayed++);
+    document.querySelectorAll('.rate-config-item').forEach(el => {
+      el.addEventListener('click', () => {
+        window.dhRateClicked = el.textContent.trim();
+        document.querySelectorAll('.rate-config-item').forEach(x => x.classList.toggle('active', x === el));
+        vMain.playbackRate = Number(el.dataset.r);
+      });
+    });
+    document.querySelector('[data-id="d2"]').onclick = () => {
+      window.dhNextClicked++;
+      document.querySelector('.is-active')?.classList.remove('is-active');
+      document.querySelector('[data-id="d2"]').classList.add('is-active');
+      history.pushState({}, '', dh2);
+      vMain.src = '/fixture/2.webm';
+      vMain.load();
+      window.dispatchEvent(new Event('urlchange'));
+    };
+  }, { dh2 });
+
+  await click(p, 'modeVideo');
+  await view(p, 'speed').selectOption('2');
+  await view(p, 'mute').check();
+  await click(p, 'toggle');
+  await p.locator(panel + ' #status').filter({ hasText: '目录中没有后续可播放的视频' }).waitFor({ state: 'visible', timeout: 14000 });
+  assert.ok(await p.evaluate(() => window.dhMainPlayed >= 2), '数字人主视频两节均应正常播放');
+  assert.equal(await p.evaluate(() => window.dhOtherPlayed), 0, '不应误播 .other-video 待机视频');
+  assert.equal(await p.evaluate(() => window.dhRateClicked), '2x', '应通过数字人播放器控件切换 2x 倍速');
+  assert.equal(await p.evaluate(() => window.dhNextClicked), 1);
+});
+
+test('实时检测网页故意暂停视频：默认开启暂停自动续播时自动点击播放按钮恢复，点暂停连播则保持暂停', async t => {
+  const p = await fixture(t, videoPage, catalog(active + row(2)) + `<div class="learning-center-player digital-human">
+    <div class="digital-human-video-box main-video" style="width:640px;height:360px">
+      <video id="vAuto" muted preload="auto" src="/fixture/1.webm"></video>
+    </div>
+    <div class="status-box" id="sbox"><div class="play-status-box" id="pbtn" style="width:60px;height:60px">播放</div></div>
+  </div>`);
+  await mediaReady(p);
+  await p.evaluate(() => {
+    window.playBtnClicks = 0;
+    const v = document.querySelector('#vAuto');
+    const sbox = document.querySelector('#sbox');
+    document.querySelector('#pbtn').onclick = () => {
+      window.playBtnClicks++;
+      sbox.classList.remove('status-box-show');
+      v.play();
+    };
+    window.forcePause = () => {
+      v.pause();
+      sbox.classList.add('status-box-show');
+    };
+  });
+  await click(p, 'toggle');
+  await until(p, '正在连播');
+  // 模拟网页中途故意暂停并弹出播放覆盖按钮
+  await p.evaluate(() => window.forcePause());
+  await p.waitForFunction(() => window.playBtnClicks >= 1 && !document.querySelector('#vAuto').paused, null, { timeout: 6000 });
+  assert.ok(await p.evaluate(() => window.playBtnClicks >= 1), '应实时检测到暂停并自动点击播放器播放按钮');
+  // 用户主动点面板“暂停连播”后，绝不自动恢复
+  const beforeClicks = await p.evaluate(() => window.playBtnClicks);
+  await click(p, 'toggle');
+  await wait(1600);
+  assert.equal(await p.locator('#vAuto').evaluate(v => v.paused), true);
+  assert.equal(await p.evaluate(() => window.playBtnClicks), beforeClicks);
 });

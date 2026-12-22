@@ -1,4 +1,4 @@
-# 江畔 · 长江雨课堂网页版（v1.5.0）
+# 江畔 · 长江雨课堂网页版（v1.5.1）
 
 适用于 **Windows（Microsoft Edge + 篡改猴）** 与 **iOS / iPadOS（Safari + Stay / Userscripts / Tampermonkey）**。面板顶部提供 **「混合 / 仅刷视频 / 仅做题」三大独立工作模式**一键切换：
 
@@ -10,8 +10,8 @@
 - **iOS / iPadOS Safari 使用手册**：[docs/IOS_SAFARI_MANUAL.md](./docs/IOS_SAFARI_MANUAL.md)（独立适配版：[changjiang-ios-safari.user.js](./changjiang-ios-safari.user.js)）
 - **适配依据、测试与用量对比**：[docs/verification.md](./docs/verification.md)
 - **桌面油猴直接导入包**：[changjiang-tampermonkey.zip](./changjiang-tampermonkey.zip)（无需解压，直接导入 Edge 篡改猴）
-- **iOS Safari 分发包**：[jiangpan-ios-safari-v1.5.0.zip](./jiangpan-ios-safari-v1.5.0.zip)（含 iOS 脚本与 Safari 安装手册）
-- **桌面完整分发包**：[jiangpan-changjiang-v1.5.0-release.zip](./jiangpan-changjiang-v1.5.0-release.zip)（含脚本、油猴导入包与完整中文用户手册）
+- **iOS Safari 分发包**：[jiangpan-ios-safari-v1.5.1.zip](./jiangpan-ios-safari-v1.5.1.zip)（含 iOS 脚本与 Safari 安装手册）
+- **桌面完整分发包**：[jiangpan-changjiang-v1.5.1-release.zip](./jiangpan-changjiang-v1.5.1-release.zip)（含脚本、油猴导入包与完整中文用户手册）
 
 > **隐私声明**：本仓库及所有压缩包均**不含任何个人 API Key、账号凭据或 Cookie**。你在面板中填写的 API Key 仅保存在本机浏览器油猴存储中。
 
@@ -19,11 +19,11 @@
 
 ```text
 .
-├── changjiang.user.js                      # 桌面 Edge 主油猴脚本（v1.5.0）
-├── changjiang-ios-safari.user.js           # iOS / iPadOS Safari 专用版（v1.5.0）
+├── changjiang.user.js                      # 桌面 Edge 主油猴脚本（v1.5.1）
+├── changjiang-ios-safari.user.js           # iOS / iPadOS Safari 专用版（v1.5.1）
 ├── changjiang-tampermonkey.zip             # 桌面篡改猴直接导入包（仅含 changjiang.user.js）
-├── jiangpan-changjiang-v1.5.0-release.zip  # 桌面完整发布包（脚本 + 导入包 + 用户手册）
-├── jiangpan-ios-safari-v1.5.0.zip          # iOS Safari 发布包（iOS 脚本 + Safari 手册）
+├── jiangpan-changjiang-v1.5.1-release.zip  # 桌面完整发布包（脚本 + 导入包 + 用户手册）
+├── jiangpan-ios-safari-v1.5.1.zip          # iOS Safari 发布包（iOS 脚本 + Safari 手册）
 ├── README.md                               # 项目概览与快速开始
 ├── docs/
 │   ├── USER_MANUAL.md                      # 桌面 Edge 详细用户手册与适配路径说明
@@ -31,8 +31,8 @@
 │   ├── verification.md                     # 公开前端适配依据、回归测试与 token 对比
 │   └── superpowers/specs/                  # 初始设计规格文档
 └── tests/
-    ├── browser.test.cjs                    # 桌面 Edge 自动化回归测试（46 项）
-    ├── ios-safari.test.cjs                 # iOS Safari 移动端与 GM4 兼容回归测试（8 项）
+    ├── browser.test.cjs                    # 桌面 Edge 自动化回归测试（48 项）
+    ├── ios-safari.test.cjs                 # iOS Safari 移动端与 GM4 兼容回归测试（10 项）
     └── clip.webm                           # 离线测试样片
 ```
 
@@ -47,7 +47,8 @@
 
 ## 课程连播
 
-- 推荐先进入想看的那节视频，点击 **开始连播**。目录页（含知识点/节点页）也可以从已加载的条目开始。默认跟随网页播放速度，可选 1、1.25、1.5、2 倍，进度条右下方显示播放器实际倍速（兼容雨课堂 `XtPlayer` 官方倍速与静音控件）。
+- 推荐先进入想看的那节视频，点击 **开始连播**。目录页（含知识点/节点页）也可以从已加载的条目开始。默认跟随网页播放速度，可选 1、1.25、1.5、2 倍，进度条右下方显示播放器实际倍速（同时兼容雨课堂 `XtPlayer` 与新版 **数字人视频** `DigitalHuman` Canvas 渲染播放器及其官方倍速/静音控件）。
+- 默认开启 **「暂停自动续播」**，实时监测视频是否被网页意外暂停（监听 `pause` 事件 + 定时巡检）；在无弹窗提示时自动点击播放器播放按钮（`.play-status-box` / `.xt_video_player_big_play_btn` / `.play-btn`）或调用 `play()` 恢复播放。点击面板 **暂停连播** 或取消勾选「暂停自动续播」即可保持暂停。
 - 脚本等视频真正结束，给网页留出切换时间，再连续扫描页面内全部视频及所有可见章节/目录容器（支持「视频 / 片段 / 微课 / 录播 / 核心视频」等视频标签、SVG 视频图标 `icon-a-4shipin`、时长进度标识、同页多播放器与无标签视频列表），自动等待异步折叠章节展开并跨单元/知识点续播，同时排除图文、讨论、作业和未解锁项。「跳过已完成」依据课程显示的完成标记，可取消。勾选 **「连播自动答题」**（及可选 **「并自动提交」**）后，连播过程遇到视频内随堂文字题弹窗或目录中的普通作业/练习项会自动调用已配置的模型答题并继续。
 - 点击 **暂停连播** 会取消尚未发出的切节操作。手动暂停网页播放器后可以从原播放器继续。右上角「−」或面板内的 `Esc` 可以收起，收起不影响连播。
 - 如果浏览器拦截有声播放，可勾选「静音播放」再开始，或先手动点一下播放器。**后台挂机建议**：将课程拖成独立 Edge 窗口（不要最小化，可被其他窗口覆盖或放至 Windows 第二个虚拟桌面）、在 `edge://settings/system` 将 `changjiang.yuketang.cn` 加入「永不使这些站点休眠」，并开启「静音播放」。旧版 `/v2/web/` 播放器自身会监听窗口失焦事件，网站策略与浏览器限制仍然有效。[浏览器自动播放规则](https://developer.mozilla.org/zh-CN/docs/Web/Media/Guides/Autoplay)
