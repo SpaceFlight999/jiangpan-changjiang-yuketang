@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         江畔 · 长江雨课堂连播与练习（iOS Safari 版）
 // @namespace    local.jiangpan.changjiang.ios
-// @version      1.5.1
+// @version      1.5.2
 // @description  适配 iOS/iPadOS Safari（Stay / Userscripts / Tampermonkey）：支持「混合 / 仅刷视频 / 仅做题」三模式独立切换，仅刷视频零 API 干预，仅做题自动跳视频并严格零错误纠错。
 // @match        https://changjiang.yuketang.cn/*
 // @noframes
@@ -790,7 +790,7 @@
       || /材料|投票|编程|主观|简答|poll|subjective/i.test(type)) return null;
     if (locked(root) || root.querySelector('.is-teacher-preview')) return 'done';
     if (!opts.allowRetry && root.querySelector('.problem-explain,.problem-answer-result-card')) return 'done';
-    if (opts.allowRetry && root.querySelector('.problem-answer-result-card__answer--success,.icon-cu-xuanzhong')) return 'done';
+    if (opts.allowRetry && isCorrectCard(root)) return 'done';
     const stem = words(body);
     const options = all(root, '.problem-common__options .option-item,.list-unstyled-radio .el-radio,.list-unstyled-checkbox .el-checkbox');
     const blanks = all(body, 'input.blank-input');
@@ -1119,29 +1119,43 @@
     .map(i => letters[i])
     .join('');
 
-  function isCorrectResult(doc, root) {
+  // 判断题选项自身永久带有 .icon-cu-xuanzhong（正确）与 .icon-cu-cha（错误），判分图标必须排除选项列表区域。
+  const RESULT_WRONG_ICON = '.problem-answer-result-card__answer--danger,.icon-cuowu,.icon-cuowu-mian,.icon-bandui-mian,.icon-cu-cha,.icon--banduibancuo,.icon-yuanquancha,.icon-yuanquancha-mianzhuang,.icon-yuanquancha-mianzhuang1,.dot-danger';
+  const RESULT_CORRECT_ICON = '.problem-answer-result-card__answer--success,.icon-cu-xuanzhong,.icon-zhengque-mian,.dot-success';
+  const hasOutsideOptions = (root, sel) => all(root, sel).some(el => !el.closest('.problem-common__options,.list-unstyled-radio,.list-unstyled-checkbox'));
+
+  function isCorrectCard(root) {
     if (!root) return false;
-    if (root.querySelector('.problem-answer-result-card__answer--danger,.icon-cuowu,.icon-cu-cha,.icon--banduibancuo,.icon-yuanquancha,.icon-yuanquancha-mianzhuang,.icon-yuanquancha-mianzhuang1,.dot-danger,.problem-options__radio.danger,.problem-options__checkbox.danger')) return false;
-    if (root.querySelector('.problem-answer-result-card__answer--success,.icon-cu-xuanzhong,.icon-zhengque-mian,.dot-success')) return true;
-    const card = root.querySelector('.problem-answer-result-card');
-    if (card) {
-      const s = text(card);
-      if (/回答正确|答对了|恭喜|棒棒哒/.test(s) && !/回答错误|回答半对|答错了|作答错误|答案错误/.test(s)) return true;
+    if (hasOutsideOptions(root, RESULT_WRONG_ICON) || root.querySelector('.problem-options__radio.danger,.problem-options__checkbox.danger')) return false;
+    const explain = root.querySelector('.problem-answer-result-card,.problem-explain');
+    if (explain) {
+      const s = text(explain);
+      if (/回答错误|回答半对|答错了|作答错误|答案错误/.test(s) && !/回答正确|答对了/.test(s)) return false;
+      if (/回答正确|答对了|恭喜|棒棒哒/.test(s)) return true;
     }
-    return false;
+    return hasOutsideOptions(root, RESULT_CORRECT_ICON) || !!root.querySelector('.problem-options__radio.success,.problem-options__checkbox.success');
+  }
+
+  function isWrongCard(root) {
+    if (!root || isCorrectCard(root)) return false;
+    if (hasOutsideOptions(root, RESULT_WRONG_ICON) || root.querySelector('.problem-options__radio.danger,.problem-options__checkbox.danger')) return true;
+    const explain = root.querySelector('.problem-answer-result-card,.problem-explain');
+    if (explain) {
+      const s = text(explain);
+      if (/回答错误|回答半对|答错了|作答错误|答案错误|再试一次|别气馁/.test(s) && !/回答正确|答对了/.test(s)) return true;
+    }
+    const rt = text(root);
+    return /回答错误|回答半对|答错了|作答错误|答案错误|再试一次/.test(rt) && !/回答正确|答对了/.test(rt);
+  }
+
+  function isCorrectResult(doc, root) {
+    return isCorrectCard(root);
   }
 
   function isWrongResult(doc, root) {
     if (root) {
-      if (isCorrectResult(doc, root)) return false;
-      if (root.querySelector('.problem-answer-result-card__answer--danger,.icon-cuowu,.icon-cu-cha,.icon--banduibancuo,.icon-yuanquancha,.icon-yuanquancha-mianzhuang,.icon-yuanquancha-mianzhuang1,.dot-danger,.problem-options__radio.danger,.problem-options__checkbox.danger')) return true;
-      const card = root.querySelector('.problem-answer-result-card');
-      if (card) {
-        const s = text(card);
-        if (/回答错误|回答半对|答错了|作答错误|答案错误|再试一次|别气馁/.test(s) && !/回答正确|答对了/.test(s)) return true;
-      }
-      const rt = text(root);
-      if (/回答错误|回答半对|答错了|作答错误|答案错误|再试一次/.test(rt) && !/回答正确|答对了/.test(rt)) return true;
+      if (isCorrectCard(root)) return false;
+      if (isWrongCard(root)) return true;
     }
     // 仅检查不属于其它题目卡片的全局错误提示，避免一题正确掩盖另一题错误。
     const docs = doc === document ? [document] : [doc, document];
@@ -1383,14 +1397,8 @@
     let qTotal = 0, qDone = 0, qTodo = 0, qManual = 0, qWrong = 0, qCorrect = 0;
     for (const el of all(scopeDoc, '.problem-common').filter(shown)) {
       qTotal++;
-      const cardText = text(el.querySelector('.problem-answer-result-card'));
-      if (el.querySelector('.problem-answer-result-card__answer--danger,.icon-cuowu,.icon-cu-cha,.icon--banduibancuo,.icon-yuanquancha,.icon-yuanquancha-mianzhuang,.icon-yuanquancha-mianzhuang1,.dot-danger,.problem-options__radio.danger,.problem-options__checkbox.danger')
-        || (/回答错误|回答半对|答错了|作答错误|答案错误/.test(cardText) && !/回答正确|答对了/.test(cardText))) {
-        qWrong++;
-      } else if (el.querySelector('.problem-answer-result-card__answer--success,.icon-cu-xuanzhong,.icon-zhengque-mian,.dot-success')
-        || /回答正确|答对了/.test(cardText)) {
-        qCorrect++;
-      }
+      if (isWrongCard(el)) qWrong++;
+      else if (isCorrectCard(el)) qCorrect++;
       const q = inspect(el);
       if (!q) qManual++;
       else if (q === 'done') qDone++;
@@ -2215,7 +2223,7 @@
       const d = page.doc;
       const leaves = all(d, LEAF).filter(shown);
       const parts = [
-        '江畔 iOS 1.5.1 (' + storageKind + ')', WORK_MODE_LABELS[prefs.workMode], page.type, d === document ? '主页面' : '同源子页面',
+        '江畔 iOS 1.5.2 (' + storageKind + ')', WORK_MODE_LABELS[prefs.workMode], page.type, d === document ? '主页面' : '同源子页面',
         '视频 ' + mainVideos(d).length,
         '目录项 ' + leaves.length + '（视频 ' + leaves.filter(isVideo).length + '）',
         '当前项 ' + leaves.filter(isActiveLeaf).length,

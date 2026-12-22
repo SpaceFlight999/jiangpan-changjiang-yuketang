@@ -171,7 +171,7 @@ test('模拟免费 Userscripts（仅异步 GM.*）：iPhone 默认收起胶囊�
 
   // 页面诊断显示 GM4 存储引擎
   await click(p, 'diagnose');
-  assert.match(await view(p, 'diagnosis').innerText(), /江畔 iOS 1\.5\.1 \(GM4\)/);
+  assert.match(await view(p, 'diagnosis').innerText(), /江畔 iOS 1\.5\.2 \(GM4\)/);
 
   // 保存 Gemini 配置并重载页面验证异步 GM.getValue 恢复
   await view(p, 'apiProvider').selectOption('gemini');
@@ -270,7 +270,7 @@ test('无 GM 存储时自动降级 localStorage 保存偏好与本课记忆', as
   const p = await iosFixture(t, exercise, `<form>${one}</form>`, { gmMode: 'none' });
   await click(p, 'mini');
   await click(p, 'diagnose');
-  assert.match(await view(p, 'diagnosis').innerText(), /江畔 iOS 1\.5\.1 \(LS\)/);
+  assert.match(await view(p, 'diagnosis').innerText(), /江畔 iOS 1\.5\.2 \(LS\)/);
   await click(p, 'read');
   await view(p, 'remember').check();
   await view(p, 'answers').fill('1B');
@@ -478,4 +478,46 @@ test('iOS 实时检测视频意外暂停并自动点击播放按钮续播', asyn
   await p.evaluate(() => window.triggerPause());
   await p.waitForFunction(() => window.iosBigPlayClicks >= 1 && !document.querySelector('#iosPauseV').paused, null, { timeout: 6000 });
   assert.ok(await p.evaluate(() => window.iosBigPlayClicks >= 1));
+});
+
+test('iOS 判断题选项自带 icon-cu-xuanzhong/icon-cu-cha 图标时不误判为错题，直接跳下一节', async t => {
+  const st1 = graph + '/self-test/911';
+  const st2 = graph + '/self-test/912';
+  const qHtml = `<div id="ij1" class="problem-common"><section class="problem-common__main">
+    <div class="problem-common__title"><div class="item-type">1. 判断题</div></div>
+    <div class="problem-common__body"><div class="problem-common__body-content"><p>扩张型国防通常实行霸权政策。</p></div></div>
+    <ul class="problem-common__options">
+      <li><label class="problem-options__radio option-item" data-k="true"><input type="radio" name="ij1" value="true">
+        <div class="radioInput option-item__label"><i class="iconfont icon-cu-xuanzhong"></i></div><span class="option-item__text">正确</span></label></li>
+      <li><label class="problem-options__radio option-item" data-k="false"><input type="radio" name="ij1" value="false">
+        <div class="radioInput option-item__label"><i class="iconfont icon-cu-cha"></i></div><span class="option-item__text">错误</span></label></li>
+    </ul></section></div>`;
+  const body = catalog(row('ij1', '自测', 'is-active') + row('ij2', '自测'))
+    + `<main id="stage">${qHtml}<div class="rain-btn" id="submit">提交</div></main>`;
+  const p = await iosFixture(t, st1, body, { gmMode: 'gm4' });
+  await p.evaluate(({ st2 }) => {
+    window.iosJudgeJumped = 0;
+    window.__mockGM = () => ({ status: 200, body: { choices: [{ message: { content: '<ans>1A</ans>' } }] } });
+    document.querySelector('#submit').onclick = () => {
+      const root = document.querySelector('.problem-common');
+      root.querySelector('[data-k="true"]').classList.add('success');
+      root.querySelectorAll('input').forEach(i => { i.disabled = true; });
+      root.insertAdjacentHTML('beforeend', '<div class="problem-explain"><div class="problem-answer-result"><i class="iconfont icon-cu-xuanzhong success"></i>回答正确</div></div>');
+    };
+    document.querySelector('[data-id="ij2"]').onclick = () => {
+      window.iosJudgeJumped++;
+      document.querySelector('.is-active')?.classList.remove('is-active');
+      document.querySelector('[data-id="ij2"]').classList.add('is-active');
+      history.pushState({}, '', st2);
+      document.querySelector('#stage').innerHTML = '<div class="el-empty"><p>暂无题目，请选择其它适合你的知识点</p></div>';
+    };
+  }, { st2 });
+  await click(p, 'mini');
+  await p.locator(panel + ' #apiBox summary').click();
+  await view(p, 'apiKey').fill('mock-ios-judge');
+  await click(p, 'apiSave');
+  await view(p, 'autoSubmit').check();
+  await click(p, 'aiSolve');
+  await until(p, '目录中没有后续待做的练习或自测', 12000);
+  assert.equal(await p.evaluate(() => window.iosJudgeJumped), 1);
 });

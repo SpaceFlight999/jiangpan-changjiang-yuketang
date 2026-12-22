@@ -1,4 +1,4 @@
-# 江畔 · iOS / iPadOS Safari 使用手册（v1.5.1）
+# 江畔 · iOS / iPadOS Safari 使用手册（v1.5.2）
 
 本手册适用于 **iPhone / iPad 上的 Safari 浏览器**，配套脚本为 [`changjiang-ios-safari.user.js`](../changjiang-ios-safari.user.js)。
 

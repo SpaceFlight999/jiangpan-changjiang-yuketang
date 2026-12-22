@@ -1,4 +1,4 @@
-# 江畔 · 长江雨课堂网页版（v1.5.1）
+# 江畔 · 长江雨课堂网页版（v1.5.2）
 
 适用于 **Windows（Microsoft Edge + 篡改猴）** 与 **iOS / iPadOS（Safari + Stay / Userscripts / Tampermonkey）**。面板顶部提供 **「混合 / 仅刷视频 / 仅做题」三大独立工作模式**一键切换：
 
@@ -10,8 +10,8 @@
 - **iOS / iPadOS Safari 使用手册**：[docs/IOS_SAFARI_MANUAL.md](./docs/IOS_SAFARI_MANUAL.md)（独立适配版：[changjiang-ios-safari.user.js](./changjiang-ios-safari.user.js)）
 - **适配依据、测试与用量对比**：[docs/verification.md](./docs/verification.md)
 - **桌面油猴直接导入包**：[changjiang-tampermonkey.zip](./changjiang-tampermonkey.zip)（无需解压，直接导入 Edge 篡改猴）
-- **iOS Safari 分发包**：[jiangpan-ios-safari-v1.5.1.zip](./jiangpan-ios-safari-v1.5.1.zip)（含 iOS 脚本与 Safari 安装手册）
-- **桌面完整分发包**：[jiangpan-changjiang-v1.5.1-release.zip](./jiangpan-changjiang-v1.5.1-release.zip)（含脚本、油猴导入包与完整中文用户手册）
+- **iOS Safari 分发包**：[jiangpan-ios-safari-v1.5.2.zip](./jiangpan-ios-safari-v1.5.2.zip)（含 iOS 脚本与 Safari 安装手册）
+- **桌面完整分发包**：[jiangpan-changjiang-v1.5.2-release.zip](./jiangpan-changjiang-v1.5.2-release.zip)（含脚本、油猴导入包与完整中文用户手册）
 
 > **隐私声明**：本仓库及所有压缩包均**不含任何个人 API Key、账号凭据或 Cookie**。你在面板中填写的 API Key 仅保存在本机浏览器油猴存储中。
 
@@ -19,11 +19,11 @@
 
 ```text
 .
-├── changjiang.user.js                      # 桌面 Edge 主油猴脚本（v1.5.1）
-├── changjiang-ios-safari.user.js           # iOS / iPadOS Safari 专用版（v1.5.1）
+├── changjiang.user.js                      # 桌面 Edge 主油猴脚本（v1.5.2）
+├── changjiang-ios-safari.user.js           # iOS / iPadOS Safari 专用版（v1.5.2）
 ├── changjiang-tampermonkey.zip             # 桌面篡改猴直接导入包（仅含 changjiang.user.js）
-├── jiangpan-changjiang-v1.5.1-release.zip  # 桌面完整发布包（脚本 + 导入包 + 用户手册）
-├── jiangpan-ios-safari-v1.5.1.zip          # iOS Safari 发布包（iOS 脚本 + Safari 手册）
+├── jiangpan-changjiang-v1.5.2-release.zip  # 桌面完整发布包（脚本 + 导入包 + 用户手册）
+├── jiangpan-ios-safari-v1.5.2.zip          # iOS Safari 发布包（iOS 脚本 + Safari 手册）
 ├── README.md                               # 项目概览与快速开始
 ├── docs/
 │   ├── USER_MANUAL.md                      # 桌面 Edge 详细用户手册与适配路径说明
@@ -31,8 +31,8 @@
 │   ├── verification.md                     # 公开前端适配依据、回归测试与 token 对比
 │   └── superpowers/specs/                  # 初始设计规格文档
 └── tests/
-    ├── browser.test.cjs                    # 桌面 Edge 自动化回归测试（48 项）
-    ├── ios-safari.test.cjs                 # iOS Safari 移动端与 GM4 兼容回归测试（10 项）
+    ├── browser.test.cjs                    # 桌面 Edge 自动化回归测试（49 项）
+    ├── ios-safari.test.cjs                 # iOS Safari 移动端与 GM4 兼容回归测试（11 项）
     └── clip.webm                           # 离线测试样片
 ```
 

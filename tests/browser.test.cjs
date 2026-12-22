@@ -1490,3 +1490,76 @@ test('实时检测网页故意暂停视频：默认开启暂停自动续播时�
   assert.equal(await p.locator('#vAuto').evaluate(v => v.paused), true);
   assert.equal(await p.evaluate(() => window.playBtnClicks), beforeClicks);
 });
+
+test('雨课堂判断题选项自带 icon-cu-xuanzhong/icon-cu-cha 图标：答对不被误判为错题，答错也能正常换选重试至通过', async t => {
+  const st1 = graph + '/self-test/901';
+  const st2 = graph + '/self-test/902';
+  // 完全复刻 74154.5be8d279.js Judgement 组件 DOM：选项自身永久包含 .icon-cu-xuanzhong（正确）与 .icon-cu-cha（错误）
+  const judgeHtml = (id, stem) => `<div id="${id}" class="problem-common"><section class="problem-common__main">
+    <div class="problem-common__title"><div class="item-type">1. 判断题</div></div>
+    <div class="problem-common__body"><div class="problem-common__body-content"><p>${stem}</p></div></div>
+    <ul class="problem-common__options">
+      <li><label class="problem-options__radio option-item" data-k="true"><input type="radio" name="${id}" value="true">
+        <div class="radioInput option-item__label"><i class="iconfont icon-cu-xuanzhong"></i></div><span class="option-item__text">正确</span></label></li>
+      <li><label class="problem-options__radio option-item" data-k="false"><input type="radio" name="${id}" value="false">
+        <div class="radioInput option-item__label"><i class="iconfont icon-cu-cha"></i></div><span class="option-item__text">错误</span></label></li>
+    </ul></section></div>`;
+  const body = catalog(row('j1', '自测', 'is-active') + row('j2', '自测'))
+    + `<main id="stage">${judgeHtml('jq1', '扩张型国防的国家通常实行霸权主义政策。')}<div class="rain-btn" id="submit">提交</div><div class="rain-btn" id="nextQ" style="display:none">下一题</div></main>`;
+  const p = await fixture(t, st1, body);
+  await p.evaluate(({ st2, q2Html }) => {
+    window.jStep = 1;
+    window.jQ1Sub = 0;
+    window.jQ2Sub = 0;
+    window.jJumped = 0;
+    // 第 1 题直接答对（A=正确），第 2 题先故意答错（A=正确）再自动换选 B=错误 才对
+    window.__mockGM = () => ({ status: 200, body: { choices: [{ message: { content: '<ans>1A</ans>' } }] } });
+    const bindSubmit = () => {
+      document.querySelector('#submit').onclick = () => {
+        const root = document.querySelector('.problem-common');
+        const picked = root.querySelector('input:checked')?.value;
+        root.querySelector('.problem-explain')?.remove();
+        root.querySelectorAll('.problem-options__radio').forEach(el => el.classList.remove('success', 'danger'));
+        if (window.jStep === 1) {
+          window.jQ1Sub++;
+          const ok = picked === 'true';
+          root.querySelector(`[data-k="${picked}"]`)?.classList.add(ok ? 'success' : 'danger');
+          if (ok) root.querySelectorAll('input').forEach(i => { i.disabled = true; });
+          root.insertAdjacentHTML('beforeend', `<div class="problem-explain"><div class="problem-answer-result"><i class="iconfont ${ok ? 'icon-cu-xuanzhong success' : 'icon-cu-cha danger'}"></i>${ok ? '回答正确' : '回答错误'}</div></div>`);
+          if (ok) document.querySelector('#nextQ').style.display = 'inline-block';
+        } else {
+          window.jQ2Sub++;
+          const ok = picked === 'false';
+          root.querySelector(`[data-k="${picked}"]`)?.classList.add(ok ? 'success' : 'danger');
+          if (ok) root.querySelectorAll('input').forEach(i => { i.disabled = true; });
+          root.insertAdjacentHTML('beforeend', `<div class="problem-explain"><div class="problem-answer-result"><i class="iconfont ${ok ? 'icon-cu-xuanzhong success' : 'icon-cu-cha danger'}"></i>${ok ? '回答正确' : '回答错误'}</div></div>`);
+        }
+      };
+    };
+    bindSubmit();
+    document.querySelector('#nextQ').onclick = () => {
+      window.jStep = 2;
+      document.querySelector('#stage').innerHTML = `${q2Html}<div class="rain-btn" id="submit">提交</div>`;
+      bindSubmit();
+    };
+    document.querySelector('[data-id="j2"]').onclick = () => {
+      window.jJumped++;
+      document.querySelector('.is-active')?.classList.remove('is-active');
+      document.querySelector('[data-id="j2"]').classList.add('is-active');
+      history.pushState({}, '', st2);
+      document.querySelector('#stage').innerHTML = '<div class="el-empty"><p>暂无题目，请选择其它适合你的知识点</p></div>';
+      window.dispatchEvent(new Event('urlchange'));
+    };
+  }, { st2, q2Html: judgeHtml('jq2', '自卫型国防推行对外侵略扩张。') });
+
+  await click(p, 'modeQuiz');
+  await p.locator(panel + ' #apiBox summary').click();
+  await view(p, 'apiKey').fill('mock-judge-key');
+  await click(p, 'apiSave');
+  await view(p, 'autoSubmit').check();
+  await click(p, 'aiSolve');
+  await p.locator(panel + ' #status').filter({ hasText: '目录中没有后续待做的练习或自测' }).waitFor({ state: 'visible', timeout: 14000 });
+  assert.equal(await p.evaluate(() => window.jQ1Sub), 1, '第 1 题答对后不应被选项的 icon-cu-cha 误判为错题');
+  assert.equal(await p.evaluate(() => window.jQ2Sub), 2, '第 2 题答错后不应被选项的 icon-cu-xuanzhong 误判为已答对，应自动换选重试通过');
+  assert.equal(await p.evaluate(() => window.jJumped), 1);
+});
